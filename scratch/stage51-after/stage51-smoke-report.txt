@@ -1,0 +1,10 @@
+BusanFirstDisplay: firstValidMs=9496.4 totalWithCaptureMs=9925.7 renderMs=828.5 scale=1:616841 m/px=163.21 peakMB=1007.4
+BusanTelemetry: selMs=59.0 loadMs=2972.1 renderMs=828.9 infoMs=0.3 queryMs=5348.1 calls=2 sceneLimits=0 maxDepth=1 jsonBytes=78336172 parseMs=254.7 rawObjs=7098 dedupObjs=12 dupObjs=3 covObjs=8 covReuse=False curvedMs=14.3 buoyBuildMs=0.4 diskHits=8 diskMiss=0 memHits=0 luaMs=0 lookupMs=2404 saveMs=0
+PanTiming(noBitmapCapture): inputAvgMs=0.015 inputP95Ms=0.020 sharpChartOk=True sharpCompleteMs=0.17
+CursorAnchorZoom(tilt=0): inputMs=0.104 driftPx=0.0451
+CursorAnchorZoom(tilt=45): inputMs=0.182 driftPx=0.0678
+BusanCloseZoom: dist=1.000060R sharpCompleteMs=457.8 screenScale=1:974.0 screenMpp=0.2577 sdkScale=1:1308.9 sdkMpp=0.3463
+BusanBuoyMaxZoom: id=urn:mrn:iho:s101:KR00:101KR003G3E00#2793 lon=128.90000 lat=34.76667 dist=1.000006R sharpCompleteMs=1101.7 screenScale=1:97.4 screenMpp=0.0258 sdkScale=1:100.0 sdkMpp=0.0265
+WestCoast1025: vis=(125.1576,34.9333,126.5864,35.6698) eff=(124.9937,34.8459,126.7503,35.7575) coversEdges=(True,True,True,True)
+WestCoastMaxZoom: dist=1.000006R scale=1:100.0 m/px=0.0265
+BusanToIncheonMs=2679.2 IncheonToBusanMs=2131.2

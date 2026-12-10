@@ -33,11 +33,28 @@ internal static class EncLayerBuilder
     internal const double BuoyPickRadius = 1.0020;
     private const double BuoyHalfWidth = 0.0013;
 
-    private const double SelectionRingRadius = 1.0009;
-    private const double SoundingMarkerBaseRadius = 1.0008;
-    private const double SoundingMarkerApexRadius = 1.0036;
+    private const double SelectionRingRadius = 1.0006;
+    private const double SoundingMarkerBaseRadius = 1.0006;
+    private const double SoundingMarkerApexRadius = 1.0020;
 
-    internal static EncLayerBuildResult Build(S101ChartScene scene)
+    internal static IReadOnlyList<BuoyPickTarget> BuildBuoyTargets(S101ChartScene scene)
+    {
+        var targets = new List<BuoyPickTarget>();
+        foreach (S101ChartObject obj in scene.Buoys)
+        {
+            for (int partIdx = 0; partIdx < obj.Parts.Count; partIdx++)
+            {
+                S101GeometryPart part = obj.Parts[partIdx];
+                for (int ptIdx = 0; ptIdx < part.Coordinates.Count; ptIdx++)
+                {
+                    targets.Add(new BuoyPickTarget(obj, partIdx, ptIdx, part.Coordinates[ptIdx]));
+                }
+            }
+        }
+        return targets;
+    }
+
+    internal static EncLayerBuildResult Build(S101ChartScene scene, Vector3D originOffset = default)
     {
         var group = new Model3DGroup();
         var coastlineMesh = new MeshGeometry3D();
@@ -53,7 +70,7 @@ internal static class EncLayerBuilder
             {
                 if (part.Coordinates.Count < 2)
                     continue;
-                int added = AddCurveRibbon(coastlineMesh, part.Coordinates);
+                int added = AddCurveRibbon(coastlineMesh, part.Coordinates, originOffset);
                 if (added > 0)
                 {
                     coastlineVertices += added;
@@ -77,7 +94,7 @@ internal static class EncLayerBuilder
                 for (int ptIdx = 0; ptIdx < part.Coordinates.Count; ptIdx++)
                 {
                     GeoPoint pt = part.Coordinates[ptIdx];
-                    AddBuoyMarker(buoyMesh, pt);
+                    AddBuoyMarker(buoyMesh, pt, originOffset);
                     buoyTargets.Add(new BuoyPickTarget(obj, partIdx, ptIdx, pt));
                     buoyMarkers++;
                     addedAny = true;
@@ -109,14 +126,20 @@ internal static class EncLayerBuilder
         return new EncLayerBuildResult(group, coastlineCount, buoyCount, coastlineVertices, buoyMarkers, buoyTargets);
     }
 
-    internal static Model3DGroup BuildHighlightModel(GeoPoint? selectedBuoy, GeoPoint? soundingPoint)
+    internal static Model3DGroup BuildHighlightModel(
+        GeoPoint? selectedBuoy,
+        GeoPoint? soundingPoint,
+        Vector3D originOffset = default,
+        double heightAboveSurface = 0.05)
     {
         var group = new Model3DGroup();
+        double scale = Math.Clamp(heightAboveSurface / 0.04, 0.0005, 2.5);
+        double surfaceOffset = Math.Clamp(heightAboveSurface * 0.025, 3e-7, 0.0006);
 
         if (selectedBuoy is { } buoyPt)
         {
             var ringMesh = new MeshGeometry3D();
-            AddSurfaceRing(ringMesh, buoyPt, SelectionRingRadius, innerWidth: 0.0017, outerWidth: 0.0026, segments: 24);
+            AddSurfaceRing(ringMesh, buoyPt, 1.0 + surfaceOffset, innerWidth: 0.00055 * scale, outerWidth: 0.00085 * scale, segments: 24, originOffset);
             ringMesh.Freeze();
             var ringMaterial = new EmissiveMaterial(new SolidColorBrush(Color.FromRgb(56, 189, 248)));
             ringMaterial.Freeze();
@@ -126,7 +149,7 @@ internal static class EncLayerBuilder
         if (soundingPoint is { } sndPt)
         {
             var sndMesh = new MeshGeometry3D();
-            AddPyramidMarker(sndMesh, sndPt, SoundingMarkerBaseRadius, SoundingMarkerApexRadius, halfWidth: 0.0010);
+            AddPyramidMarker(sndMesh, sndPt, 1.0 + surfaceOffset, 1.0 + surfaceOffset + 0.0014 * scale, halfWidth: 0.00045 * scale, originOffset);
             sndMesh.Freeze();
             var sndMaterial = new EmissiveMaterial(new SolidColorBrush(Color.FromRgb(52, 211, 153)));
             sndMaterial.Freeze();
@@ -137,7 +160,7 @@ internal static class EncLayerBuilder
         return group;
     }
 
-    private static int AddCurveRibbon(MeshGeometry3D mesh, IReadOnlyList<GeoPoint> coords)
+    private static int AddCurveRibbon(MeshGeometry3D mesh, IReadOnlyList<GeoPoint> coords, Vector3D originOffset)
     {
         var points = SubdivideIfNeeded(coords);
         if (points.Count < 2)
@@ -176,7 +199,7 @@ internal static class EncLayerBuilder
             else
                 binormal.Normalize();
 
-            Vector3D center = n * CoastlineRadius;
+            Vector3D center = n * CoastlineRadius - originOffset;
             Point3D left = (Point3D)(center + binormal * CoastlineHalfWidth);
             Point3D right = (Point3D)(center - binormal * CoastlineHalfWidth);
 
@@ -229,24 +252,25 @@ internal static class EncLayerBuilder
         return result;
     }
 
-    private static void AddBuoyMarker(MeshGeometry3D mesh, GeoPoint point) =>
-        AddPyramidMarker(mesh, point, BuoyBaseRadius, BuoyApexRadius, BuoyHalfWidth);
+    private static void AddBuoyMarker(MeshGeometry3D mesh, GeoPoint point, Vector3D originOffset) =>
+        AddPyramidMarker(mesh, point, BuoyBaseRadius, BuoyApexRadius, BuoyHalfWidth, originOffset);
 
     private static void AddPyramidMarker(
         MeshGeometry3D mesh,
         GeoPoint point,
         double baseRadius,
         double apexRadius,
-        double halfWidth)
+        double halfWidth,
+        Vector3D originOffset)
     {
         GetTangentBasis(point, out Vector3D n, out Vector3D u, out Vector3D v);
 
-        Vector3D baseCenter = n * baseRadius;
+        Vector3D baseCenter = n * baseRadius - originOffset;
         Point3D p0 = (Point3D)(baseCenter + u * halfWidth + v * halfWidth);
         Point3D p1 = (Point3D)(baseCenter - u * halfWidth + v * halfWidth);
         Point3D p2 = (Point3D)(baseCenter - u * halfWidth - v * halfWidth);
         Point3D p3 = (Point3D)(baseCenter + u * halfWidth - v * halfWidth);
-        Point3D apex = (Point3D)(n * apexRadius);
+        Point3D apex = (Point3D)(n * apexRadius - originOffset);
 
         AddTriangle(mesh, p0, p1, apex, v);
         AddTriangle(mesh, p1, p2, apex, -u);
@@ -260,10 +284,11 @@ internal static class EncLayerBuilder
         double radius,
         double innerWidth,
         double outerWidth,
-        int segments)
+        int segments,
+        Vector3D originOffset)
     {
         GetTangentBasis(point, out Vector3D n, out Vector3D u, out Vector3D v);
-        Vector3D center = n * radius;
+        Vector3D center = n * radius - originOffset;
         int baseIndex = mesh.Positions.Count;
 
         for (int i = 0; i <= segments; i++)

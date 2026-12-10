@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="globeGrad" cx="38%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#1E3A56" />
+      <stop offset="65%" stop-color="#101C29" />
+      <stop offset="100%" stop-color="#09121C" />
+    </radialGradient>
+  </defs>
+  <!-- Navy globe circle -->
+  <circle cx="128" cy="128" r="108" fill="url(#globeGrad)" stroke="#62CDD2" stroke-width="10" />
+  <!-- Teal latitude & longitude arcs -->
+  <ellipse cx="128" cy="128" rx="54" ry="108" fill="none" stroke="#62CDD2" stroke-width="8" opacity="0.88" />
+  <path d="M 24 106 Q 128 138 232 106" fill="none" stroke="#62CDD2" stroke-width="8" opacity="0.88" />
+  <path d="M 38 170 Q 128 194 218 170" fill="none" stroke="#62CDD2" stroke-width="6" opacity="0.55" />
+  <!-- Compass / North-East navigation pointer -->
+  <polygon points="168,54 146,126 168,112 190,126" fill="#E8F0F6" />
+  <polygon points="168,54 168,112 190,126" fill="#62CDD2" />
+  <circle cx="168" cy="112" r="7" fill="#101C29" stroke="#E8F0F6" stroke-width="3" />
+</svg>

@@ -133,6 +133,34 @@ internal struct NxPart15OemOperations
     public IntPtr UnwrapDatasetKey;
 }
 
+[StructLayout(LayoutKind.Sequential, Pack = 8)]
+internal struct NxPlanarCameraInfo
+{
+    public uint StructSize;
+    public uint ProjectionType;
+    public uint ViewportWidth;
+    public uint ViewportHeight;
+    public double CenterLongitudeDegrees;
+    public double CenterLatitudeDegrees;
+    public double ProjectedCenterX;
+    public double ProjectedCenterY;
+    public double GroundMetersPerPixel;
+    public double ClockwiseRotationDegrees;
+    public double ScaleFactorK;
+    public uint Flags;
+    public uint Reserved;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 8)]
+internal struct NxPreparedCacheOptions
+{
+    public uint StructSize;
+    public uint Enabled;
+    public uint MaximumMebibytes;
+    public uint Reserved;
+    public IntPtr DirectoryPath;
+}
+
 internal static class NexoraNative
 {
     internal const uint SupportedAbiVersion = 1;
@@ -155,6 +183,10 @@ internal static class NexoraNative
             throw new InvalidOperationException("NxS101CellInfo ABI 크기가 일치하지 않습니다.");
         if (Marshal.SizeOf<NxPart15OemOperations>() != 32)
             throw new InvalidOperationException("NxPart15OemOperations ABI 크기가 일치하지 않습니다.");
+        if (Marshal.SizeOf<NxPlanarCameraInfo>() != 80)
+            throw new InvalidOperationException("NxPlanarCameraInfo ABI 크기가 일치하지 않습니다.");
+        if (Marshal.SizeOf<NxPreparedCacheOptions>() != 24)
+            throw new InvalidOperationException("NxPreparedCacheOptions ABI 크기가 일치하지 않습니다.");
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -206,7 +238,7 @@ internal static class NexoraNative
         IntPtr catalogueXmlPathUtf8,
         in NxGeoBounds viewDegrees,
         uint maximumCells,
-        [Out] NxS101CellInfo[]? outCells,
+        [In, Out] NxS101CellInfo[]? outCells,
         uint outputCapacity,
         out uint outCount);
 
@@ -236,4 +268,84 @@ internal static class NexoraNative
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate int NxPart15GetOemOperations(
         ref NxPart15OemOperations output);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxSetDisplayMode(
+        IntPtr context,
+        uint mode);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxSetViewBounds(
+        IntPtr context,
+        in NxGeoBounds bounds);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxGetViewBounds(
+        IntPtr context,
+        ref NxGeoBounds outBounds);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxRenderChart(
+        IntPtr context,
+        uint width,
+        uint height,
+        uint stride,
+        byte[] pixels,
+        ulong bufferSize);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxGetPlanarCamera(
+        IntPtr context,
+        ref NxPlanarCameraInfo outCamera);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxScreenToGeo(
+        IntPtr context,
+        double pixelX,
+        double pixelY,
+        out double outLongitudeDegrees,
+        out double outLatitudeDegrees);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxGeoToScreen(
+        IntPtr context,
+        double longitudeDegrees,
+        double latitudeDegrees,
+        out double outPixelX,
+        out double outPixelY);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxGetDisplayScale(
+        IntPtr context,
+        out double outScaleDenominator);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxSetDisplayScale(
+        IntPtr context,
+        double scaleDenominator);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxSetViewCenter(
+        IntPtr context,
+        double longitudeDegrees,
+        double latitudeDegrees);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxSetPreparedCacheOptions(
+        IntPtr context,
+        in NxPreparedCacheOptions options);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxClearPreparedCache(IntPtr context);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxGetDisplayMode(
+        IntPtr context,
+        out uint outMode);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxGetRenderBackend(
+        IntPtr context,
+        byte[] output,
+        uint capacity);
 }

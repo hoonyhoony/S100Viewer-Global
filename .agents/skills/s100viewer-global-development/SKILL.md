@@ -10,6 +10,7 @@ description: S100Viewer-Global의 C# WPF 지구본, 경위도 좌표 변환, NEX
 새 C# 앱에서 오프라인 지구본을 탐색하고 NEXORA가 읽은 S-101 객체를 지리 위치에 표시하는 것이 목표다. 현재 구현과 실행 명령은 저장소의 `README.md`를 먼저 본다.
 
 - `S100Viewer.Global.App`은 카메라, 지표 표시, UI와 클릭 좌표를 담당한다. `S100Viewer.Global.NexoraInterop`은 공개 C ABI 호출과 네이티브 수명을 관리한다.
+- 빌드와 테스트는 표준 `bin\Debug` 및 `bin\Release` 경로만 사용한다. `bin\` 아래에 별도 `*-Preview`·임시 폴더를 만들지 말고, 정식 `Release`/`Debug` 빌드 산출물을 직접 실행해 검증한다.
 - SDK 계약은 `C:/Projects/[Private]/NEXORA/NEXORA/include/nexora.h`와 해당 공개 API의 구현에서 확인한다. 유사한 P/Invoke 사용은 M-TRIS의 `src/MTRIS.NexoraInterop`을 읽기 전용으로 참고할 수 있다.
 - 표면 영상과 지구본 자원은 로컬 파일 또는 내장 리소스로 공급한다. 온라인 지도·토큰·최초 실행 다운로드를 요구하는 경로를 추가하지 않는다.
 

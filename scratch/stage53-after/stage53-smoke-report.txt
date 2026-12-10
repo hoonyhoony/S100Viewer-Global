@@ -1,0 +1,37 @@
+Window=1206x813 Viewport=1190.0x701.0
+[Direct_930k] vis=(126.4367,34.0909,129.6947,35.6571) eff=(126.0793,33.9117,130.0521,35.8391) sdkScale=1:930000 cells=8 covPolys=6
+[Direct_930k] status=NEXORA 0.3.0-dev · 보호 다중 셀(8개, 후보 369개, 업데이트 11건 · 미허가/제외 46건, 업데이트 보류 1건 · 커버리지 폴리곤 6개): urn:mrn:iho:s101:KR00:101KR001F0000, urn:mrn:iho:s101:KR00:101KR001G0000, urn:mrn:iho:s101:KR00:101KR002F4000, urn:mrn:iho:s101:KR00:101KR002G3000, urn:mrn:iho:s101:KR00:101KR003F4B00, urn:mrn:iho:s101:KR00:101KR003F4C00, urn:mrn:iho:s101:KR00:101KR003F4F00, urn:mrn:iho:s101:KR00:101KR003F4G00 · 전체 6개 (해안선 0, 부표 0)
+[Direct_930k] telemetry=selMs=60.6 loadMs=2824.7 renderMs=1078.7 infoMs=0.3 queryMs=4728.7 calls=2 sceneLimits=0 maxDepth=1 jsonBytes=68809176 parseMs=264.7 rawObjs=7683 dedupObjs=6 dupObjs=2 covObjs=6 covReuse=False curvedMs=11.4 buoyBuildMs=0.4 diskHits=8 diskMiss=0 memHits=0 luaMs=0 lookupMs=2227 saveMs=0
+[Direct_930k] committedCells=[101KR001F0000, 101KR001G0000, 101KR002F4000, 101KR002G3000, 101KR003F4B00, 101KR003F4C00, 101KR003F4F00, 101KR003F4G00]
+[Direct_930k] covCells=[101KR001F0000#4(pts=191), 101KR001G0000#8(pts=218), 101KR002F4000#211(pts=245), 101KR002G3000#9(pts=256), 101KR003F4C00#74(pts=308), 101KR003F4G00#124(pts=643)]
+[Direct_930k] sample(x=0.25): pre=(191,190,143,a=255) masked=(191,190,143,a=255)
+[Direct_930k] sample(x=0.50): pre=(192,69,209,a=255) masked=(192,69,209,a=255)
+[Direct_930k] sample(x=0.75): pre=(134,159,171,a=255) masked=(134,159,171,a=255)
+[Direct_930k] sample(x=0.85): pre=(201,237,255,a=255) masked=(201,237,255,a=255)
+[BusanTo930k_Normal] vis=(126.4367,34.0909,129.6947,35.6571) eff=(126.0793,33.9117,130.0521,35.8391) sdkScale=1:930000 cells=3 covPolys=3
+[BusanTo930k_Normal] status=NEXORA 0.3.0-dev · 보호 다중 셀(3개, 후보 369개, 업데이트 8건 · 미허가/제외 46건, 업데이트 보류 1건 · 커버리지 폴리곤 3개): urn:mrn:iho:s101:KR00:101KR001G0000, urn:mrn:iho:s101:KR00:101KR002F4000, urn:mrn:iho:s101:KR00:101KR002G3000 · 전체 3개 (해안선 0, 부표 0)
+[BusanTo930k_Normal] telemetry=selMs=57.1 loadMs=171.8 renderMs=667.6 infoMs=0.0 queryMs=0.0 calls=0 sceneLimits=0 maxDepth=0 jsonBytes=0 parseMs=0.0 rawObjs=0 dedupObjs=3 dupObjs=0 covObjs=3 covReuse=True curvedMs=4.5 buoyBuildMs=0.1 diskHits=12 diskMiss=0 memHits=0 luaMs=0 lookupMs=0 saveMs=0
+[BusanTo930k_Normal] committedCells=[101KR001G0000, 101KR002F4000, 101KR002G3000]
+[BusanTo930k_Normal] covCells=[101KR001G0000#8(pts=218), 101KR002F4000#211(pts=245), 101KR002G3000#9(pts=256)]
+[BusanTo930k_Normal] sample(x=0.25): pre=(191,190,143,a=255) masked=(191,190,143,a=255)
+[BusanTo930k_Normal] sample(x=0.50): pre=(192,69,209,a=255) masked=(192,69,209,a=255)
+[BusanTo930k_Normal] sample(x=0.75): pre=(134,159,171,a=255) masked=(134,159,171,a=255)
+[BusanTo930k_Normal] sample(x=0.85): pre=(201,237,255,a=255) masked=(201,237,255,a=255)
+[WestTo930k_Normal] vis=(126.4367,34.0909,129.6947,35.6571) eff=(126.0793,33.9117,130.0521,35.8391) sdkScale=1:930000 cells=3 covPolys=3
+[WestTo930k_Normal] status=NEXORA 0.3.0-dev · 보호 다중 셀(3개, 후보 369개, 업데이트 8건 · 미허가/제외 46건, 업데이트 보류 1건 · 커버리지 폴리곤 3개): urn:mrn:iho:s101:KR00:101KR001G0000, urn:mrn:iho:s101:KR00:101KR002F4000, urn:mrn:iho:s101:KR00:101KR002G3000 · 전체 3개 (해안선 0, 부표 0)
+[WestTo930k_Normal] telemetry=selMs=57.4 loadMs=161.8 renderMs=653.5 infoMs=0.0 queryMs=1590.7 calls=2 sceneLimits=0 maxDepth=1 jsonBytes=38618076 parseMs=57.6 rawObjs=5202 dedupObjs=3 dupObjs=2 covObjs=3 covReuse=False curvedMs=3.6 buoyBuildMs=0.0 diskHits=12 diskMiss=0 memHits=0 luaMs=0 lookupMs=0 saveMs=0
+[WestTo930k_Normal] committedCells=[101KR001G0000, 101KR002F4000, 101KR002G3000]
+[WestTo930k_Normal] covCells=[101KR001G0000#8(pts=218), 101KR002F4000#211(pts=245), 101KR002G3000#9(pts=256)]
+[WestTo930k_Normal] sample(x=0.25): pre=(191,190,143,a=255) masked=(191,190,143,a=255)
+[WestTo930k_Normal] sample(x=0.50): pre=(192,69,209,a=255) masked=(192,69,209,a=255)
+[WestTo930k_Normal] sample(x=0.75): pre=(134,159,171,a=255) masked=(134,159,171,a=255)
+[WestTo930k_Normal] sample(x=0.85): pre=(201,237,255,a=255) masked=(201,237,255,a=255)
+[Tilt45_930k] vis=(125.8776,33.9994,130.2538,36.3764) eff=(125.0159,33.7142,131.1155,36.6617) sdkScale=1:1422342 cells=5 covPolys=5
+[Tilt45_930k] status=NEXORA 0.3.0-dev · 보호 다중 셀(5개, 후보 491개, 업데이트 12건 · 미허가/제외 46건, 업데이트 보류 1건 · 커버리지 폴리곤 5개): urn:mrn:iho:s101:KR00:101KR001G0000, urn:mrn:iho:s101:KR00:101KR002F4000, urn:mrn:iho:s101:KR00:101KR002F2000, urn:mrn:iho:s101:KR00:101KR002G1000, urn:mrn:iho:s101:KR00:101KR002G3000 · 전체 5개 (해안선 0, 부표 0)
+[Tilt45_930k] telemetry=selMs=57.4 loadMs=1059.9 renderMs=898.5 infoMs=0.0 queryMs=2751.4 calls=2 sceneLimits=0 maxDepth=1 jsonBytes=64260798 parseMs=93.9 rawObjs=9487 dedupObjs=5 dupObjs=3 covObjs=5 covReuse=False curvedMs=3.0 buoyBuildMs=0.0 diskHits=14 diskMiss=0 memHits=0 luaMs=0 lookupMs=173 saveMs=0
+[Tilt45_930k] committedCells=[101KR001G0000, 101KR002F4000, 101KR002F2000, 101KR002G1000, 101KR002G3000]
+[Tilt45_930k] covCells=[101KR001G0000#8(pts=218), 101KR002F4000#211(pts=245), 101KR002F2000#158(pts=209), 101KR002G1000#10(pts=230), 101KR002G3000#9(pts=256)]
+[Tilt45_930k] sample(x=0.25): pre=(191,190,143,a=255) masked=(191,190,143,a=255)
+[Tilt45_930k] sample(x=0.50): pre=(191,190,143,a=255) masked=(191,190,143,a=255)
+[Tilt45_930k] sample(x=0.75): pre=(142,167,180,a=255) masked=(142,167,180,a=255)
+[Tilt45_930k] sample(x=0.85): pre=(201,237,255,a=255) masked=(201,237,255,a=255)

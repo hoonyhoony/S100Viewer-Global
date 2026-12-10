@@ -1,8 +1,10 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Media.Media3D;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using S100Viewer.Global.NexoraInterop;
@@ -20,7 +22,7 @@ public partial class MainWindow : Window
     internal const double ClickDragThresholdDip = 5.0;
     internal const double BuoyPickThresholdDip = 18.0;
     internal const double DefaultSoundingSearchRadiusMeters = 10_000.0;
-    internal const uint DefaultExchangeMaxCells = 6;
+    internal const uint DefaultExchangeMaxCells = 8;
 
     private readonly GlobeScene _globe;
     private readonly DispatcherTimer _exchangeReloadTimer;
@@ -36,6 +38,9 @@ public partial class MainWindow : Window
     private S101Settings _activeS101;
     private S101LoadMode _loadMode;
     private S101ChartScene? _currentScene;
+    private Model3DGroup? _currentCurvedChartModel;
+    private BitmapSource? _lastPlanarBitmap;
+    private RenderPatchData? _lastRenderPatch;
     private IReadOnlyList<BuoyPickTarget> _buoyTargets = Array.Empty<BuoyPickTarget>();
     private BuoyPickTarget? _selectedBuoy;
     private SoundingObservation? _lastSounding;
@@ -45,7 +50,17 @@ public partial class MainWindow : Window
     private bool _pendingExchangeReload;
     private CancellationTokenSource? _exchangeCts;
     private VisibleSurfaceBounds? _lastLoadedSelectionBounds;
+    private VisibleSurfaceBounds? _lastLoadedVisibleBounds;
+    private NxGeoBounds? _lastRenderedEffectiveBounds;
     private int _lastLoadedScaleBand;
+    private int _lastRenderedScaleBand;
+    private Size _lastGlobeSurfaceSize;
+    private bool _chartLayerVisible = true;
+    private string _lastInspectionSummary = "";
+    private string _lastLoadTelemetrySummary = "";
+    private S101SceneDiagnostics? _lastSceneDiagnostics;
+    private string _preparedCacheStatusNote = "비활성";
+    private readonly Dictionary<(string DatasetId, uint Edition, uint Updates), (NxGeoBounds QueriedBounds, List<S101ChartObject> Objects)> _verifiedCoverageCache = new();
 
     internal GlobalSettings Settings { get; }
     internal GlobeScene Globe => _globe;
@@ -53,9 +68,16 @@ public partial class MainWindow : Window
     internal S101ChartScene? CurrentScene => _currentScene;
     internal BuoyPickTarget? SelectedBuoy => _selectedBuoy;
     internal SoundingObservation? LastSounding => _lastSounding;
+    internal BitmapSource? LastPlanarBitmap => _lastPlanarBitmap;
+    internal RenderPatchData? LastRenderPatch => _lastRenderPatch;
     internal string CurrentSdkStatus => SdkStatus.Text;
     internal string CurrentSettingsStatus => SettingsStatus.Text;
-    internal string CurrentInspectionStatus => InspectionStatus.Text;
+    internal string CurrentBottomStatus => BottomChartStatus.Text;
+    internal string CurrentInspectionStatus => _lastInspectionSummary;
+    internal string LastLoadTelemetrySummary => _lastLoadTelemetrySummary;
+    internal S101SceneDiagnostics? LastSceneDiagnostics => _lastSceneDiagnostics;
+    internal string PreparedCacheStatusNote => _preparedCacheStatusNote;
+    internal uint CurrentDisplayMode => _nexoraSession?.DisplayMode ?? Settings.Viewer.DisplayMode;
 
     internal MainWindow(
         GlobalSettings settings,
@@ -69,10 +91,30 @@ public partial class MainWindow : Window
             ? S101LoadMode.ExchangeSet
             : S101LoadMode.SingleCell;
 
-        _globe = new GlobeScene(settings.Viewer, texturePackUri);
+        _globe = new GlobeScene(settings.Viewer, texturePackUri, deferHiResTexture: texturePackUri is null);
+        if (settings.Viewer.InitialDisplayScale is { } initScale)
+            _globe.FocusOnScale(settings.Viewer.Longitude, settings.Viewer.Latitude, initScale, 1200.0, 760.0, 0.0);
         InitializeComponent();
+        UpdateDisplayModeMenuChecks(settings.Viewer.DisplayMode);
+        GlobeSurface.SizeChanged += (_, _) =>
+        {
+            if (!_isClosing && GlobeSurface.ActualWidth > 1 && GlobeSurface.ActualHeight > 1)
+                UpdateCameraStatus();
+        };
+        SizeChanged += (_, e) =>
+        {
+            if (!_isClosing && GlobeSurface.ActualWidth > 1 && GlobeSurface.ActualHeight > 1)
+            {
+                bool significantChange = _lastGlobeSurfaceSize.Width > 1 &&
+                    (Math.Abs(e.NewSize.Width - _lastGlobeSurfaceSize.Width) >= 4.0 ||
+                     Math.Abs(e.NewSize.Height - _lastGlobeSurfaceSize.Height) >= 4.0);
+                _lastGlobeSurfaceSize = e.NewSize;
+                if (_currentScene is not null && significantChange)
+                    ScheduleExchangeReloadIfActive();
+            }
+        };
 
-        _exchangeReloadTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+        _exchangeReloadTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         _exchangeReloadTimer.Tick += async (_, _) =>
         {
             _exchangeReloadTimer.Stop();
@@ -82,13 +124,12 @@ public partial class MainWindow : Window
 
         GlobeViewport.Camera = _globe.Camera;
         GlobeViewport.Children.Add(_globe.Visual);
+        GlobeViewport.Children.Add(_globe.ChartVisual);
         GlobeViewport.Children.Add(_globe.EncVisual);
         GlobeViewport.Children.Add(_globe.SelectionVisual);
         UpdateCameraStatus();
         UpdateModeUi(settingsError);
-        TextureStatus.Text = _globe.UsedFallbackTexture
-            ? $"NASA Blue Marble (폴백 {_globe.TextureWidth}×{_globe.TextureHeight} · {_globe.TextureFallbackReason})"
-            : $"NASA Blue Marble · {_globe.TextureWidth}×{_globe.TextureHeight} ({_globe.TextureDecodeMilliseconds:F0}ms)";
+        UpdateDiagnosticsTextureSummary();
 
         if (File.Exists(App.BundledNexoraPath))
             InitializeSdkSession(App.BundledNexoraPath);
@@ -99,10 +140,30 @@ public partial class MainWindow : Window
         {
             Loaded += async (_, _) =>
             {
+                if (Settings.Viewer.InitialDisplayScale is { } loadedScale &&
+                    GlobeSurface.ActualWidth > 1 && GlobeSurface.ActualHeight > 1)
+                {
+                    _globe.FocusOnScale(
+                        Settings.Viewer.Longitude,
+                        Settings.Viewer.Latitude,
+                        loadedScale,
+                        GlobeSurface.ActualWidth,
+                        GlobeSurface.ActualHeight,
+                        0.0);
+                    UpdateCameraStatus();
+                }
+
                 if (_loadMode == S101LoadMode.ExchangeSet)
                     await RefreshExchangeSceneForCurrentViewAsync(GlobeSurface.ActualWidth, GlobeSurface.ActualHeight, forceReload: true);
                 else
                     await LoadChartAsync(_activeS101, focusAfterLoad: true);
+
+                if (!_isClosing)
+                {
+                    bool upgraded = await _globe.UpgradeToHighResTextureAsync();
+                    if (upgraded && !_isClosing)
+                        UpdateDiagnosticsTextureSummary();
+                }
             };
         }
     }
@@ -121,29 +182,139 @@ public partial class MainWindow : Window
         base.OnClosed(e);
     }
 
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            CloseAllOverlays();
+            ClearInspectionSelection();
+        }
+    }
+
+    private void OpenChartMenu(object sender, RoutedEventArgs e) => OpenButtonContextMenu(ChartMenuButton, ChartContextMenu);
+    private void OpenViewMenu(object sender, RoutedEventArgs e) => OpenButtonContextMenu(ViewMenuButton, ViewContextMenu);
+    private void OpenMoreMenu(object sender, RoutedEventArgs e) => OpenButtonContextMenu(MoreMenuButton, MoreContextMenu);
+
+    private static void OpenButtonContextMenu(FrameworkElement anchor, System.Windows.Controls.ContextMenu menu)
+    {
+        menu.PlacementTarget = anchor;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    private void CloseAllOverlays()
+    {
+        TiltPanel.Visibility = Visibility.Collapsed;
+        DataSourcePanel.Visibility = Visibility.Collapsed;
+        DiagnosticsPanel.Visibility = Visibility.Collapsed;
+        InfoOverlayPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void CloseOverlayPanels(object sender, RoutedEventArgs e) => CloseAllOverlays();
+
+    private void OpenTiltPanel(object sender, RoutedEventArgs e)
+    {
+        bool wasVisible = TiltPanel.Visibility == Visibility.Visible;
+        CloseAllOverlays();
+        TiltPanel.Visibility = wasVisible ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OpenDataSettingsPanel(object sender, RoutedEventArgs e)
+    {
+        bool wasVisible = DataSourcePanel.Visibility == Visibility.Visible;
+        CloseAllOverlays();
+        DataSourcePanel.Visibility = wasVisible ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OpenDiagnosticsPanel(object sender, RoutedEventArgs e)
+    {
+        bool wasVisible = DiagnosticsPanel.Visibility == Visibility.Visible;
+        CloseAllOverlays();
+        DiagnosticsPanel.Visibility = wasVisible ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void OpenDiagnosticsFromStatus(object sender, RoutedEventArgs e)
+    {
+        CloseAllOverlays();
+        DiagnosticsPanel.Visibility = Visibility.Visible;
+    }
+
+    private void OpenHelpPanel(object sender, RoutedEventArgs e)
+    {
+        CloseAllOverlays();
+        InfoOverlayTitle.Text = "조작 도움말";
+        InfoOverlayBody.Text =
+            "• 좌클릭 드래그: 지구본 회전\n" +
+            "• 우클릭 드래그 / Shift+좌드래그 / 보기→기울기 조절: 시점 기울이기(0°~65°)\n" +
+            "• 마우스 휠 / 우측 하단 + · −: 확대·축소\n" +
+            "• 지도 클릭: 부표 정보 및 반경 10 km 내 관측 측심점 조회\n" +
+            "• 우측 하단 나침반 클릭 / Esc: 정면 복귀 · 창 닫기";
+        InfoOverlayPanel.Visibility = Visibility.Visible;
+    }
+
+    private void OpenAboutPanel(object sender, RoutedEventArgs e)
+    {
+        CloseAllOverlays();
+        InfoOverlayTitle.Text = "프로그램 정보";
+        InfoOverlayBody.Text =
+            "S100Viewer Global\n" +
+            "NEXORA 공개 C ABI 기반 오프라인 3D S-101 지구본 뷰어\n\n" +
+            "• 위성 배경: NASA Earth Observatory · Blue Marble Next Generation\n" +
+            "• 참고: 표시된 해도는 S-101 PC/Lua 곡면 투영 및 관측 측심값 조회이며, 인증된 ECDIS 항해 적합성 판단을 대체하지 않습니다.";
+        InfoOverlayPanel.Visibility = Visibility.Visible;
+    }
+
+    private void CloseInspectionCard(object sender, RoutedEventArgs e) => ClearInspectionSelection();
+
+    private void ClearInspectionSelection()
+    {
+        _selectedBuoy = null;
+        _lastSounding = null;
+        _lastInspectionSummary = "";
+        InspectionCard.Visibility = Visibility.Collapsed;
+        UpdateHighlightVisual();
+    }
+
+    private void ToggleChartLayer(object sender, RoutedEventArgs e)
+    {
+        _chartLayerVisible = ToggleChartLayerMenuItem.IsChecked;
+        _globe.ChartVisual.Content = _chartLayerVisible ? _currentCurvedChartModel : null;
+        if (!_chartLayerVisible)
+            _globe.EncVisual.Content = null;
+    }
+
+    private async void GoToBusan(object sender, RoutedEventArgs e)
+    {
+        double vw = GlobeSurface.ActualWidth > 1 ? GlobeSurface.ActualWidth : 1200.0;
+        double vh = GlobeSurface.ActualHeight > 1 ? GlobeSurface.ActualHeight : 760.0;
+        _globe.FocusOnScale(129.08, 35.05, 175000.0, vw, vh, 0.0);
+        UpdateCameraStatus();
+        if (_loadMode == S101LoadMode.ExchangeSet)
+            await RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true);
+    }
+
     private void UpdateModeUi(string? settingsError = null)
     {
-        ModeToggleButton.Content = _loadMode == S101LoadMode.ExchangeSet ? "모드: 다중 셀(Exchange)" : "모드: 단일 셀";
-        ModeToggleButton.IsEnabled = _activeS101.BaseSource is not null || _activeS101.SingleChart is not null;
+        ModeToggleButton.Content = _loadMode == S101LoadMode.ExchangeSet ? "단일 셀 모드로 전환" : "다중 셀(Exchange)로 전환";
+        ModeToggleButton.IsEnabled = _activeS101.BaseSource is not null && _activeS101.SingleChart is not null;
 
         if (settingsError is not null)
         {
             SettingsStatus.Text = $"설정 읽기 실패 · {settingsError} · 기본 카메라 적용";
         }
-        else if (_loadMode == S101LoadMode.ExchangeSet)
-        {
-            string prefix = _activeS101.Protected ? "[보호 다중 셀 모드]" : "[다중 셀 모드]";
-            string baseName = _activeS101.BaseSource is not null ? Path.GetFileName(_activeS101.BaseSource) : "미지정";
-            string updName = _activeS101.UpdateSource is not null ? $" + Update({Path.GetFileName(_activeS101.UpdateSource)})" : "";
-            SettingsStatus.Text = $"{prefix} Base: {baseName}{updName}";
-        }
         else if (_activeS101.Protected)
         {
-            SettingsStatus.Text = "보호 S-101 단일 셀은 미지원 · S101_data_root(Exchange Set)를 지정하세요.";
+            SettingsStatus.Text = "보호 다중 셀(Exchange Set) · Trust Root + OEM 검증 활성";
+        }
+        else if (_loadMode == S101LoadMode.ExchangeSet)
+        {
+            string baseName = _activeS101.BaseSource is not null ? Path.GetFileName(_activeS101.BaseSource) : "미지정";
+            string updName = _activeS101.UpdateSource is not null ? $" + Update({Path.GetFileName(_activeS101.UpdateSource)})" : "";
+            SettingsStatus.Text = $"비보호 다중 셀 · Base: {baseName}{updName}";
         }
         else if (_activeS101.SingleChart is not null)
         {
-            SettingsStatus.Text = $"[단일 셀 모드] {Path.GetFileName(_activeS101.SingleChart)}";
+            SettingsStatus.Text = $"비보호 단일 셀 · {Path.GetFileName(_activeS101.SingleChart)}";
         }
         else
         {
@@ -151,16 +322,106 @@ public partial class MainWindow : Window
         }
     }
 
+    private void UpdateDiagnosticsTextureSummary()
+    {
+        string texInfo = _globe.UsedFallbackTexture
+            ? $"배경 텍스처: 폴백 {_globe.TextureWidth}×{_globe.TextureHeight} ({_globe.TextureFallbackReason})"
+            : $"배경 텍스처: {_globe.TextureSourceName} ({_globe.TextureWidth}×{_globe.TextureHeight}, 디코드 {_globe.TextureDecodeMilliseconds:F0}ms)";
+        string camInfo = $" | 카메라 거리: {_globe.Distance:F6}R (고도 {_globe.HeightAboveSurface * GlobeScene.EarthRadiusMeters:F0}m)";
+        string patchInfo = "";
+        if (_lastRenderPatch is { } p)
+        {
+            string overZoom = p.RequestedDisplayScale > 0 && p.EffectiveDisplayScale > p.RequestedDisplayScale * 1.15
+                ? $" [초과확대: 요청 1:{p.RequestedDisplayScale:N0} → 확정 1:{p.EffectiveDisplayScale:N0}]"
+                : "";
+            patchInfo = $" | 해도 패치: {p.Width}×{p.Height} (1:{p.EffectiveDisplayScale:N0}, {p.GroundMetersPerPixel:F2}m/px, 모드 {p.DisplayMode}, 렌더 {p.RenderMilliseconds:F0}ms, 폴백 {p.FallbackCount}/{p.PortrayalFallbacks}건){overZoom}";
+        }
+        string cacheInfo = $" | 준비 캐시: {_preparedCacheStatusNote}";
+        if (_lastSceneDiagnostics?.Cache is { } c)
+        {
+            cacheInfo += $" (디스크적중 {c.DiskHits}/미스 {c.DiskMisses}, 메모리적중 {c.MemoryHits}, Lua {c.PortrayalLuaMs:F0}ms)";
+        }
+        DiagnosticsDetailText.Text = texInfo + camInfo + patchInfo + cacheInfo;
+    }
+
+    private void UpdateDisplayModeMenuChecks(uint mode)
+    {
+        DisplayModeBaseItem.IsChecked = mode == 0;
+        DisplayModeStandardItem.IsChecked = mode == 1;
+        DisplayModeOtherItem.IsChecked = mode == 2;
+    }
+
+    private async void SetDisplayModeBase(object sender, RoutedEventArgs e) => await SetDisplayModeAsync(0);
+    private async void SetDisplayModeStandard(object sender, RoutedEventArgs e) => await SetDisplayModeAsync(1);
+    private async void SetDisplayModeOther(object sender, RoutedEventArgs e) => await SetDisplayModeAsync(2);
+
+    internal async Task SetDisplayModeAsync(uint mode)
+    {
+        uint previousMode = CurrentDisplayMode;
+        if (_nexoraSession is null)
+        {
+            UpdateDisplayModeMenuChecks(previousMode);
+            return;
+        }
+
+        try
+        {
+            _exchangeReloadTimer.Stop();
+            await _nexoraSession.SetDisplayModeAsync(mode);
+            if (_loadMode == S101LoadMode.ExchangeSet && _currentScene is not null)
+            {
+                double vw = GlobeSurface.ActualWidth > 1 ? GlobeSurface.ActualWidth : 1200.0;
+                double vh = GlobeSurface.ActualHeight > 1 ? GlobeSurface.ActualHeight : 760.0;
+                if (!_globe.TryComputeVisibleBounds(vw, vh, out VisibleSurfaceBounds visible))
+                {
+                    UpdateDisplayModeMenuChecks(mode);
+                    return;
+                }
+
+                _exchangeCts?.Cancel();
+                _exchangeCts?.Dispose();
+                _exchangeCts = new CancellationTokenSource();
+                CancellationToken ct = _exchangeCts.Token;
+
+                bool ok = await ExecuteRasterPatchOnlyAsync(_currentScene, visible, vw, vh, ct);
+                if (!ok)
+                {
+                    await _nexoraSession.SetDisplayModeAsync(previousMode);
+                    UpdateDisplayModeMenuChecks(previousMode);
+                    return;
+                }
+            }
+
+            UpdateDisplayModeMenuChecks(mode);
+        }
+        catch (Exception ex)
+        {
+            _lastLoadTelemetrySummary = $"SetDisplayModeError({mode}): {ex.GetType().Name}: {ex.Message}";
+            try { await _nexoraSession.SetDisplayModeAsync(previousMode); } catch { }
+            UpdateDisplayModeMenuChecks(previousMode);
+        }
+    }
+
+    private void SetChartStatus(string shortBottomText, string detailedSdkText, bool isWarning = false)
+    {
+        BottomChartStatus.Text = shortBottomText;
+        BottomChartStatus.Foreground = isWarning
+            ? new SolidColorBrush(Color.FromRgb(251, 191, 36))
+            : new SolidColorBrush(Color.FromRgb(159, 182, 202));
+        SdkStatus.Text = detailedSdkText;
+        UpdateDiagnosticsTextureSummary();
+    }
+
     private async void ToggleS101Mode(object sender, RoutedEventArgs e)
     {
         if (_loadMode == S101LoadMode.SingleCell && _activeS101.BaseSource is null)
         {
-            SdkStatus.Text = "경로 오류 · S101_data_root가 설정되지 않았습니다.";
+            SetChartStatus("경로 오류: S101_data_root 미지정", "경로 오류 · S101_data_root가 설정되지 않았습니다.", isWarning: true);
             return;
         }
         if (_loadMode == S101LoadMode.ExchangeSet && _activeS101.SingleChart is null)
         {
-            SdkStatus.Text = "경로 오류 · S101_chart가 설정되지 않았습니다.";
+            SetChartStatus("경로 오류: S101_chart 미지정", "경로 오류 · S101_chart가 설정되지 않았습니다.", isWarning: true);
             return;
         }
 
@@ -197,6 +458,20 @@ public partial class MainWindow : Window
         ScheduleExchangeReloadIfActive();
     }
 
+    private void ZoomInButton_Click(object sender, RoutedEventArgs e)
+    {
+        _globe.Zoom(120);
+        UpdateCameraStatus();
+        ScheduleExchangeReloadIfActive();
+    }
+
+    private void ZoomOutButton_Click(object sender, RoutedEventArgs e)
+    {
+        _globe.Zoom(-120);
+        UpdateCameraStatus();
+        ScheduleExchangeReloadIfActive();
+    }
+
     private void TiltSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_updatingTiltUi || _globe is null)
@@ -211,7 +486,7 @@ public partial class MainWindow : Window
         if (_currentScene?.Bounds is not { } bounds)
             return;
 
-        _globe.FocusOn(bounds.CenterLongitudeDegrees, bounds.CenterLatitudeDegrees, 1.18);
+        _globe.FocusOn(bounds.CenterLongitudeDegrees, bounds.CenterLatitudeDegrees, 1.06);
         UpdateCameraStatus();
         ScheduleExchangeReloadIfActive();
     }
@@ -286,21 +561,51 @@ public partial class MainWindow : Window
 
     private void Zoom(object sender, MouseWheelEventArgs e)
     {
-        _globe.Zoom(e.Delta);
+        double vw = GlobeSurface.ActualWidth > 1 ? GlobeSurface.ActualWidth : 1200;
+        double vh = GlobeSurface.ActualHeight > 1 ? GlobeSurface.ActualHeight : 760;
+        _globe.ZoomAt(e.Delta, e.GetPosition(GlobeSurface), vw, vh);
         UpdateCameraStatus();
         ScheduleExchangeReloadIfActive();
         e.Handled = true;
     }
 
-    private void UpdateCameraStatus()
+    internal void UpdateCameraStatus()
     {
+        string region = DescribeSeaArea(_globe.Longitude, _globe.Latitude);
+        string lonDir = _globe.Longitude >= 0 ? "E" : "W";
+        string latDir = _globe.Latitude >= 0 ? "N" : "S";
+
+        double vw = GlobeSurface.ActualWidth > 1 ? GlobeSurface.ActualWidth : 1200;
+        double vh = GlobeSurface.ActualHeight > 1 ? GlobeSurface.ActualHeight : 760;
+        var (metersPerDip, scaleDenom) = _globe.ComputeCenterGroundScale(vw, vh);
+        string scaleLabel = scaleDenom switch
+        {
+            < 10_000 => $"1:{Math.Max(100, Math.Round(scaleDenom / 100) * 100):N0}",
+            < 1_000_000 => $"1:{Math.Round(scaleDenom / 1000) * 1000:N0}",
+            _ => $"1:{Math.Round(scaleDenom / 10000) * 10000:N0}"
+        };
+
         CameraStatus.Text =
-            $"중심 경도 {_globe.Longitude:F2}° · 위도 {_globe.Latitude:F2}° · 거리 {_globe.Distance:F2}R · 기울기 {_globe.TiltDegrees:F1}°";
+            $"{region} · {Math.Abs(_globe.Latitude):F4}°{latDir} {Math.Abs(_globe.Longitude):F4}°{lonDir} · {scaleLabel} (~{metersPerDip:F1}m/px) · 기울기 {_globe.TiltDegrees:F0}°";
 
         _updatingTiltUi = true;
         TiltSlider.Value = _globe.TiltDegrees;
         TiltValueText.Text = $"{_globe.TiltDegrees:F0}°";
+        CompassTiltText.Text = $" {_globe.TiltDegrees:F0}°";
         _updatingTiltUi = false;
+    }
+
+    private static string DescribeSeaArea(double lon, double lat)
+    {
+        if (lon is >= 128.5 and <= 129.6 && lat is >= 34.8 and <= 35.4)
+            return "부산항";
+        if (lon is >= 126.1 and <= 127.0 && lat is >= 37.1 and <= 37.8)
+            return "인천항";
+        if (lon is >= 124.0 and <= 132.0 && lat is >= 32.0 and <= 39.0)
+            return "한반도 해역";
+        if (lon is >= -81.0 and <= -73.0 && lat is >= 32.0 and <= 42.0)
+            return "미 동부 해역";
+        return "지구본";
     }
 
     internal async Task InspectAtViewportDipAsync(Point viewportDip, double viewportWidth, double viewportHeight)
@@ -310,14 +615,50 @@ public partial class MainWindow : Window
 
         if (!_globe.TryPickSurfaceGeo(viewportDip, viewportWidth, viewportHeight, out double clickLon, out double clickLat))
         {
-            _selectedBuoy = null;
-            _lastSounding = null;
-            UpdateHighlightVisual();
-            InspectionStatus.Text = "우주/빈 영역 클릭 · 지표 교차 없음 (선택 해제)";
+            ClearInspectionSelection();
+            _lastInspectionSummary = "우주/빈 영역 클릭 · 지표 교차 없음 (선택 해제)";
+            return;
+        }
+
+        if (_isLoadingChart)
+        {
+            CardBuoyText.Text = $"클릭 위치 ({clickLon:F5}°, {clickLat:F5}°)";
+            CardSoundingText.Text = "새 해도 장면 준비 중입니다. 완료 후 다시 클릭하세요.";
+            InspectionCard.Visibility = Visibility.Visible;
+            _lastInspectionSummary = CardSoundingText.Text;
             return;
         }
 
         BuoyPickTarget? pickedBuoy = FindNearestVisibleBuoy(viewportDip, viewportWidth, viewportHeight);
+        if (pickedBuoy is null && _currentScene is not null && _nexoraSession is not null)
+        {
+            try
+            {
+                NxGeoBounds clickBox = NxGeoBounds.Create(
+                    Math.Max(-180.0, clickLon - 0.02),
+                    Math.Max(-89.9, clickLat - 0.02),
+                    Math.Min(180.0, clickLon + 0.02),
+                    Math.Min(89.9, clickLat + 0.02));
+                string localJson = await _nexoraSession.QueryLoadedChartObjectsAsync(clickBox);
+                if (!_isClosing && gen == _sceneGeneration && reqId == _soundingRequestId)
+                {
+                    S101ChartScene localScene = await Task.Run(() => S101ChartQueryParser.Parse(localJson));
+                    IReadOnlyList<BuoyPickTarget> localTargets = EncLayerBuilder.BuildBuoyTargets(localScene);
+                    if (localTargets.Count > 0)
+                    {
+                        IReadOnlyList<BuoyPickTarget> prev = _buoyTargets;
+                        _buoyTargets = localTargets;
+                        pickedBuoy = FindNearestVisibleBuoy(viewportDip, viewportWidth, viewportHeight);
+                        if (pickedBuoy is null)
+                            _buoyTargets = prev;
+                    }
+                }
+            }
+            catch
+            {
+                // 클릭 주변 부표 보강 실패 시 기존 결과 유지
+            }
+        }
         _selectedBuoy = pickedBuoy;
         _lastSounding = null;
         UpdateHighlightVisual();
@@ -328,11 +669,17 @@ public partial class MainWindow : Window
 
         if (_currentScene is null || _nexoraSession is null)
         {
-            InspectionStatus.Text = $"{buoySummary} · 클릭 위치 ({clickLon:F5}°, {clickLat:F5}°) · 열린 해도 없음";
+            CardBuoyText.Text = $"{buoySummary} · ({clickLon:F5}°, {clickLat:F5}°)";
+            CardSoundingText.Text = "열린 해도가 없습니다.";
+            InspectionCard.Visibility = Visibility.Visible;
+            _lastInspectionSummary = $"{buoySummary} · 클릭 위치 ({clickLon:F5}°, {clickLat:F5}°) · 열린 해도 없음";
             return;
         }
 
-        InspectionStatus.Text = $"{buoySummary} · 클릭 ({clickLon:F5}°, {clickLat:F5}°) · 측심점 조회 중...";
+        CardBuoyText.Text = buoySummary;
+        CardSoundingText.Text = $"클릭 ({clickLon:F5}°, {clickLat:F5}°) · 반경 {DefaultSoundingSearchRadiusMeters / 1000.0:F0} km 내 측심점 조회 중...";
+        InspectionCard.Visibility = Visibility.Visible;
+        _lastInspectionSummary = $"{buoySummary} · 측심점 조회 중...";
 
         try
         {
@@ -347,22 +694,25 @@ public partial class MainWindow : Window
 
             if (sounding is null)
             {
-                InspectionStatus.Text =
-                    $"{buoySummary} · 클릭 ({clickLon:F5}°, {clickLat:F5}°) · 반경 {DefaultSoundingSearchRadiusMeters / 1000.0:F0} km 내 측심점 없음";
+                CardSoundingText.Text =
+                    $"클릭 ({clickLon:F5}°, {clickLat:F5}°) · 반경 {DefaultSoundingSearchRadiusMeters / 1000.0:F0} km 내 측심점 없음";
+                _lastInspectionSummary = $"{buoySummary} · {CardSoundingText.Text}";
             }
             else
             {
-                InspectionStatus.Text =
-                    $"{buoySummary} | 관측 측심점(보간·통항 판정 아님): 수심 {sounding.DepthMeters:F1}m · " +
+                CardSoundingText.Text =
+                    $"관측 측심점(보간·통항 판정 아님): 수심 {sounding.DepthMeters:F1}m · " +
                     $"좌표 ({sounding.LongitudeDegrees:F5}°, {sounding.LatitudeDegrees:F5}°) · " +
                     $"거리 {sounding.DistanceMeters:F1}m · 출처 {sounding.DatasetId}";
+                _lastInspectionSummary = $"{buoySummary} | {CardSoundingText.Text}";
             }
         }
         catch (Exception error) when (error is NexoraException or InvalidOperationException or ObjectDisposedException)
         {
             if (_isClosing || gen != _sceneGeneration || reqId != _soundingRequestId)
                 return;
-            InspectionStatus.Text = $"{buoySummary} · 측심점 조회 오류: {error.Message}";
+            CardSoundingText.Text = $"측심점 조회 오류: {error.Message}";
+            _lastInspectionSummary = $"{buoySummary} · {CardSoundingText.Text}";
         }
     }
 
@@ -413,7 +763,7 @@ public partial class MainWindow : Window
     {
         if (_selectedBuoy is null && _lastSounding is null)
         {
-            _globe.SelectionVisual.Content = null;
+            _globe.SetSelectionContent(null, default);
             return;
         }
 
@@ -421,7 +771,10 @@ public partial class MainWindow : Window
         GeoPoint? sndPt = _lastSounding is { } s
             ? new GeoPoint(s.LongitudeDegrees, s.LatitudeDegrees)
             : null;
-        _globe.SelectionVisual.Content = EncLayerBuilder.BuildHighlightModel(buoyPt, sndPt);
+        Vector3D origin = _globe.CurrentOriginOffset;
+        _globe.SetSelectionContent(
+            EncLayerBuilder.BuildHighlightModel(buoyPt, sndPt, origin, _globe.HeightAboveSurface),
+            origin);
     }
 
     private static string FormatBuoySummary(BuoyPickTarget target)
@@ -481,29 +834,74 @@ public partial class MainWindow : Window
             _nexoraSession = session;
             _activeLibraryPath = libraryPath;
 
+            // Context 생성 직후 첫 로드 전에 준비 캐시와 표시 모드를 적용한다.
+            try
+            {
+                var cacheCfg = new PreparedCacheConfig(
+                    Settings.Viewer.PreparedCacheEnabled,
+                    Settings.Viewer.PreparedCacheMaxMiB,
+                    Settings.Viewer.EffectivePreparedCacheDirectory);
+                session.ConfigurePreparedCacheAsync(cacheCfg).GetAwaiter().GetResult();
+                _preparedCacheStatusNote = cacheCfg.Enabled
+                    ? $"활성 ({cacheCfg.MaximumMebibytes} MiB, {cacheCfg.DirectoryPath})"
+                    : "비활성";
+            }
+            catch (Exception cacheEx)
+            {
+                _preparedCacheStatusNote = $"비활성 폴백 ({cacheEx.Message})";
+            }
+
+            try
+            {
+                session.SetDisplayModeAsync(Settings.Viewer.DisplayMode).GetAwaiter().GetResult();
+            }
+            catch
+            {
+                // 표시 모드 설정 실패 시 SDK 기본값 유지
+            }
+
             bool hasQueryCap = session.Capabilities.HasFlag(NexoraCapabilities.S101ChartQuery);
-            SdkStatus.Text = hasQueryCap
-                ? $"NEXORA {session.SdkVersion} · ABI {session.AbiVersion} 준비 완료 · 해도 미열림"
-                : $"NEXORA {session.SdkVersion} · ABI {session.AbiVersion} · S101_CHART_QUERY 미지원";
+            SetChartStatus(
+                hasQueryCap ? "해도 대기 중" : "S101_CHART_QUERY 미지원",
+                hasQueryCap
+                    ? $"NEXORA {session.SdkVersion} · ABI {session.AbiVersion} 준비 완료 · 해도 미열림"
+                    : $"NEXORA {session.SdkVersion} · ABI {session.AbiVersion} · S101_CHART_QUERY 미지원",
+                isWarning: !hasQueryCap);
         }
         catch (Exception error) when (error is ArgumentException or DllNotFoundException or
             BadImageFormatException or EntryPointNotFoundException or InvalidOperationException or NexoraException)
         {
             _nexoraSession?.Dispose();
             _nexoraSession = null;
-            SdkStatus.Text = $"NEXORA 로드 실패 · {error.Message}";
+            SetChartStatus("NEXORA 로드 실패", $"NEXORA 로드 실패 · {error.Message}", isWarning: true);
         }
     }
+
+    private static bool BoundsContains(NxGeoBounds outer, VisibleSurfaceBounds inner) =>
+        !inner.CrossesAntimeridian &&
+        inner.WestLongitudeDegrees >= outer.WestLongitudeDegrees - 1e-5 &&
+        inner.EastLongitudeDegrees <= outer.EastLongitudeDegrees + 1e-5 &&
+        inner.SouthLatitudeDegrees >= outer.SouthLatitudeDegrees - 1e-5 &&
+        inner.NorthLatitudeDegrees <= outer.NorthLatitudeDegrees + 1e-5;
+
+    private static bool BoundsContains(NxGeoBounds outer, NxGeoBounds inner) =>
+        inner.WestLongitudeDegrees >= outer.WestLongitudeDegrees - 1e-5 &&
+        inner.EastLongitudeDegrees <= outer.EastLongitudeDegrees + 1e-5 &&
+        inner.SouthLatitudeDegrees >= outer.SouthLatitudeDegrees - 1e-5 &&
+        inner.NorthLatitudeDegrees <= outer.NorthLatitudeDegrees + 1e-5;
 
     internal async Task<bool> RefreshExchangeSceneForCurrentViewAsync(
         double viewportWidth,
         double viewportHeight,
         bool forceReload = false,
-        S101Settings? overrideSettings = null)
+        S101Settings? overrideSettings = null,
+        bool renderPortrayalPatch = true)
     {
         S101Settings s101 = overrideSettings ?? _activeS101;
         if (_isClosing)
             return false;
+
+        _exchangeReloadTimer.Stop();
 
         if (!_globe.TryComputeVisibleBounds(viewportWidth, viewportHeight, out VisibleSurfaceBounds visible))
             return false;
@@ -513,17 +911,31 @@ public partial class MainWindow : Window
             _exchangeCts?.Cancel();
             ClearVisualSceneOnly();
             _lastLoadedSelectionBounds = null;
-            SdkStatus.Text = "다중 셀 대기(광역 개요) · 확대하면 해당 해역 셀을 자동 로드합니다";
+            _lastRenderedEffectiveBounds = null;
+            SetChartStatus(
+                "광역 개요 · 확대 시 해도 표시",
+                "다중 셀 대기(광역 개요) · 확대하면 해당 해역 셀을 자동 로드합니다");
             return false;
         }
 
-        if (!forceReload &&
-            _currentScene is not null &&
+        bool selectionCovers = _currentScene is not null &&
             _lastLoadedSelectionBounds is { } loadedBounds &&
             loadedBounds.Contains(visible) &&
-            _lastLoadedScaleBand == visible.ScaleBand)
+            Math.Abs(_lastLoadedScaleBand - visible.ScaleBand) <= 1 &&
+            (!(_lastSceneDiagnostics?.CellLimitApplied ?? false) ||
+             (_lastLoadedVisibleBounds is { } loadedVis && loadedVis.Expand(0.06).Contains(visible)));
+
+        if (!forceReload && selectionCovers)
         {
-            return true;
+            if (!renderPortrayalPatch)
+                return true;
+
+            if (_lastRenderedEffectiveBounds is { } eff &&
+                BoundsContains(eff, visible) &&
+                _lastRenderedScaleBand == visible.ScaleBand)
+            {
+                return true;
+            }
         }
 
         _exchangeCts?.Cancel();
@@ -537,12 +949,121 @@ public partial class MainWindow : Window
             return false;
         }
 
-        return await ExecuteExchangeLoadAsync(s101, visible, ct);
+        if (!forceReload && selectionCovers && renderPortrayalPatch && _currentScene is not null)
+        {
+            return await ExecuteRasterPatchOnlyAsync(_currentScene, visible, viewportWidth, viewportHeight, ct);
+        }
+
+        return await ExecuteExchangeLoadAsync(s101, visible, renderPortrayalPatch, viewportWidth, viewportHeight, ct);
+    }
+
+    private (double DpiX, double DpiY) GetCurrentDpiScale()
+    {
+        try
+        {
+            DpiScale dpi = VisualTreeHelper.GetDpi(this);
+            return (Math.Max(1.0, dpi.DpiScaleX), Math.Max(1.0, dpi.DpiScaleY));
+        }
+        catch
+        {
+            return (1.0, 1.0);
+        }
+    }
+
+    private (int RenderWidth, int RenderHeight) ComputeRenderSize(double viewportWidth, double viewportHeight)
+    {
+        double w = viewportWidth > 1 ? viewportWidth : 1200;
+        double h = viewportHeight > 1 ? viewportHeight : 760;
+        var (dpiX, dpiY) = GetCurrentDpiScale();
+        // 물리 장치 픽셀 기준 1:1 texel-to-pixel + 사방 12% 오버스캔(1.24x) 확보
+        int rw = Math.Clamp((int)Math.Round(w * 1.24 * dpiX), 256, 2560);
+        int rh = Math.Clamp((int)Math.Round(h * 1.24 * dpiY), 256, 2560);
+        return (rw, rh);
+    }
+
+    private async Task<bool> ExecuteRasterPatchOnlyAsync(
+        S101ChartScene scene,
+        VisibleSurfaceBounds visible,
+        double viewportWidth,
+        double viewportHeight,
+        CancellationToken ct)
+    {
+        if (_nexoraSession is null)
+            return false;
+
+        _isLoadingChart = true;
+        long gen = _sceneGeneration;
+        try
+        {
+            VisibleSurfaceBounds renderTarget = visible.Expand(0.12);
+            NxGeoBounds renderBounds = NxGeoBounds.Create(
+                renderTarget.WestLongitudeDegrees,
+                renderTarget.SouthLatitudeDegrees,
+                renderTarget.EastLongitudeDegrees,
+                renderTarget.NorthLatitudeDegrees);
+            var (renderW, renderH) = ComputeRenderSize(viewportWidth, viewportHeight);
+            var (dpiX, _) = GetCurrentDpiScale();
+            GeoPoint? centerGeo = null;
+            double? targetScale = null;
+            if (_globe.TiltDegrees < 15.0)
+            {
+                var (_, scaleX, _, _) = _globe.ComputeCenterHorizontalAndVerticalScale(viewportWidth, viewportHeight);
+                if (scaleX > 0)
+                {
+                    centerGeo = new GeoPoint(_globe.Longitude, _globe.Latitude);
+                    targetScale = scaleX / dpiX;
+                }
+            }
+
+            RenderPatchData patch = await _nexoraSession.RenderChartPatchAsync(
+                renderBounds, renderW, renderH, ct, centerGeo, targetScale);
+            if (_isClosing || ct.IsCancellationRequested || gen != _sceneGeneration)
+            {
+                _lastLoadTelemetrySummary = $"RasterPatchAbortedBeforeBuild(closing={_isClosing}, cancel={ct.IsCancellationRequested}, gen={gen}, sceneGen={_sceneGeneration})";
+                return false;
+            }
+
+            Vector3D buildOrigin = _globe.CurrentOriginOffset;
+            double heightAbove = _globe.HeightAboveSurface;
+            CurvedChartBuildResult curved = await Task.Run(() => CurvedChartBuilder.Build(patch, scene, buildOrigin, heightAbove), ct);
+            if (_isClosing || ct.IsCancellationRequested || gen != _sceneGeneration)
+            {
+                _lastLoadTelemetrySummary = $"RasterPatchAbortedAfterBuild(closing={_isClosing}, cancel={ct.IsCancellationRequested}, gen={gen}, sceneGen={_sceneGeneration})";
+                return false;
+            }
+
+            _currentCurvedChartModel = curved.Model;
+            _lastPlanarBitmap = curved.PlanarBitmap;
+            _lastRenderPatch = patch;
+            _lastRenderedEffectiveBounds = patch.EffectiveBounds;
+            _lastRenderedScaleBand = visible.ScaleBand;
+            _globe.SetChartContent(_chartLayerVisible ? curved.Model : null, buildOrigin);
+            UpdateDiagnosticsTextureSummary();
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            _lastLoadTelemetrySummary = $"ExchangeCancelled(gen={gen}, sceneGen={_sceneGeneration})";
+            return false;
+        }
+        finally
+        {
+            _isLoadingChart = false;
+            if (_pendingExchangeReload && !_isClosing && _loadMode == S101LoadMode.ExchangeSet)
+            {
+                _pendingExchangeReload = false;
+                _ = Dispatcher.InvokeAsync(async () =>
+                    await RefreshExchangeSceneForCurrentViewAsync(GlobeSurface.ActualWidth, GlobeSurface.ActualHeight));
+            }
+        }
     }
 
     private async Task<bool> ExecuteExchangeLoadAsync(
         S101Settings s101,
         VisibleSurfaceBounds visible,
+        bool renderPortrayalPatch,
+        double viewportWidth,
+        double viewportHeight,
         CancellationToken ct)
     {
         _isLoadingChart = true;
@@ -561,7 +1082,7 @@ public partial class MainWindow : Window
                 if (_nexoraSession is null)
                 {
                     await ClearEncSceneAsync();
-                    SdkStatus.Text = "SDK 로드 실패 · NEXORA.dll이 준비되지 않았습니다.";
+                    SetChartStatus("SDK 로드 실패", "SDK 로드 실패 · NEXORA.dll이 준비되지 않았습니다.", isWarning: true);
                     return false;
                 }
             }
@@ -572,8 +1093,9 @@ public partial class MainWindow : Window
                 string? authError = ValidateProtectedExchangePaths(s101, out protectedOpts);
                 if (authError is not null || protectedOpts is null)
                 {
+                    _verifiedCoverageCache.Clear();
                     ClearVisualSceneOnly();
-                    SdkStatus.Text = $"보호 인증 오류 · {authError}";
+                    SetChartStatus("⚠ 보호 인증 오류 (클릭해 확인)", $"보호 인증 오류 · {authError}", isWarning: true);
                     return false;
                 }
             }
@@ -582,21 +1104,47 @@ public partial class MainWindow : Window
             if (pathError is not null || baseCatPath is null)
             {
                 string preserved = _currentScene is not null ? "이전 유효 장면 유지" : "표시 없음";
-                SdkStatus.Text = $"다중 셀 경로 오류 · {pathError} · ({preserved})";
+                SetChartStatus("⚠ 카탈로그 경로 오류", $"다중 셀 경로 오류 · {pathError} · ({preserved})", isWarning: true);
                 return false;
             }
 
-            VisibleSurfaceBounds selectionBounds = visible.Expand(0.20);
-            NxGeoBounds selNx = NxGeoBounds.Create(
-                selectionBounds.WestLongitudeDegrees,
-                selectionBounds.SouthLatitudeDegrees,
-                selectionBounds.EastLongitudeDegrees,
-                selectionBounds.NorthLatitudeDegrees);
-            NxGeoBounds qryNx = NxGeoBounds.Create(
-                visible.WestLongitudeDegrees,
-                visible.SouthLatitudeDegrees,
-                visible.EastLongitudeDegrees,
-                visible.NorthLatitudeDegrees);
+            double visibleLonSpan = visible.EastLongitudeDegrees - visible.WestLongitudeDegrees;
+            bool isWideOverviewScale = visibleLonSpan >= 8.0;
+            bool isHarborDetailScale = visibleLonSpan < 0.06;
+            // 광역(lonSpan >= 8도)에서는 가시 영역 그대로 + 12셀 상한, 항내 초근접(lonSpan < 0.06도)에서는 레벨6(101KR006*) 포함을 위해 12셀 + 5% 여백,
+            // 일반 연안(부산 1:175,000 등)은 8셀을 유지해 소축척 접안 셀 과다 로드를 방지한다.
+            VisibleSurfaceBounds selectionBounds = isWideOverviewScale
+                ? visible
+                : isHarborDetailScale
+                    ? visible.Expand(0.05)
+                    : visible.Expand(0.15);
+            // 셀 선택용 bounds는 근접 확대(1:100)에서도 최소 0.02도 폭을 보장해 nxSelectS101Cells의 극소 범위 오류를 방지한다.
+            double minSelHalfSpan = 0.01;
+            double selW = Math.Max(-180.0, Math.Min(selectionBounds.WestLongitudeDegrees, _globe.Longitude - minSelHalfSpan));
+            double selE = Math.Min(180.0, Math.Max(selectionBounds.EastLongitudeDegrees, _globe.Longitude + minSelHalfSpan));
+            double selS = Math.Max(-89.9, Math.Min(selectionBounds.SouthLatitudeDegrees, _globe.Latitude - minSelHalfSpan));
+            double selN = Math.Min(89.9, Math.Max(selectionBounds.NorthLatitudeDegrees, _globe.Latitude + minSelHalfSpan));
+            selectionBounds = selectionBounds with
+            {
+                WestLongitudeDegrees = selW,
+                SouthLatitudeDegrees = selS,
+                EastLongitudeDegrees = selE,
+                NorthLatitudeDegrees = selN,
+            };
+            VisibleSurfaceBounds renderTarget = visible.Expand(0.12);
+            NxGeoBounds selNx = NxGeoBounds.Create(selW, selS, selE, selN);
+            NxGeoBounds renderNx = NxGeoBounds.Create(
+                renderTarget.WestLongitudeDegrees,
+                renderTarget.SouthLatitudeDegrees,
+                renderTarget.EastLongitudeDegrees,
+                renderTarget.NorthLatitudeDegrees);
+            NxGeoBounds qryNx = renderPortrayalPatch
+                ? NxGeoBounds.Create(
+                    visible.WestLongitudeDegrees,
+                    visible.SouthLatitudeDegrees,
+                    visible.EastLongitudeDegrees,
+                    visible.NorthLatitudeDegrees)
+                : renderNx;
 
             string regionNote = visible.CrossesAntimeridian
                 ? " [날짜변경선 클램프]"
@@ -604,10 +1152,30 @@ public partial class MainWindow : Window
                     ? " [극지 클램프]"
                     : "";
 
-            SdkStatus.Text = $"다중 셀 로딩 중 ({visible.WestLongitudeDegrees:F2}°~{visible.EastLongitudeDegrees:F2}°, " +
-                             $"{visible.SouthLatitudeDegrees:F2}°~{visible.NorthLatitudeDegrees:F2}° · ~{visible.TargetGroundMetersPerPixel:F0}m/px)...";
+            SetChartStatus(
+                "해도 준비 중…",
+                $"다중 셀 로딩 중 ({visible.WestLongitudeDegrees:F2}°~{visible.EastLongitudeDegrees:F2}°, " +
+                $"{visible.SouthLatitudeDegrees:F2}°~{visible.NorthLatitudeDegrees:F2}° · ~{visible.TargetGroundMetersPerPixel:F0}m/px)...");
 
-            uint maxCells = _globe.Distance <= 1.08 ? 8u : DefaultExchangeMaxCells;
+            var (renderW, renderH) = ComputeRenderSize(viewportWidth, viewportHeight);
+            var (dpiX, _) = GetCurrentDpiScale();
+            GeoPoint? targetCenterGeo = null;
+            double? targetDisplayScale = null;
+            if (renderPortrayalPatch && _globe.TiltDegrees < 15.0)
+            {
+                var (_, scaleX, _, _) = _globe.ComputeCenterHorizontalAndVerticalScale(viewportWidth, viewportHeight);
+                if (scaleX > 0)
+                {
+                    targetCenterGeo = new GeoPoint(_globe.Longitude, _globe.Latitude);
+                    targetDisplayScale = scaleX / dpiX;
+                }
+            }
+
+            uint maxCells = (isWideOverviewScale || isHarborDetailScale) ? 12u : DefaultExchangeMaxCells;
+            var cachedKeys = _verifiedCoverageCache
+                .Where(kv => BoundsContains(kv.Value.QueriedBounds, visible))
+                .Select(kv => kv.Key)
+                .ToHashSet();
             NexoraExchangeSceneResponse response = await _nexoraSession.LoadExchangeSceneAndQueryAsync(
                 s101.FeatureCatalogue!,
                 s101.PortrayalCatalogue!,
@@ -617,37 +1185,151 @@ public partial class MainWindow : Window
                 qryNx,
                 maxCells,
                 protectedOpts,
-                ct);
+                renderPortrayalPatch,
+                renderW,
+                renderH,
+                ct,
+                renderNx,
+                targetCenterGeo,
+                targetDisplayScale,
+                cachedKeys);
 
             if (_isClosing || ct.IsCancellationRequested || gen != _sceneGeneration)
                 return false;
 
-            if (!response.HasCells || response.RawObjectsJson is null)
+            if (!response.HasCells)
             {
                 ClearVisualSceneOnly();
                 _lastLoadedSelectionBounds = selectionBounds;
                 _lastLoadedScaleBand = visible.ScaleBand;
-                SdkStatus.Text = $"다중 셀 · 해당 해역에 S-101 셀 없음 (지구본만 표시){regionNote}";
+                _lastRenderedEffectiveBounds = null;
+                _lastSceneDiagnostics = null;
+                SetChartStatus(
+                    "해당 해역에 S-101 셀 없음",
+                    $"다중 셀 · 해당 해역에 S-101 셀 없음 (지구본만 표시){regionNote}");
                 return true;
             }
 
-            S101ChartScene scene = await Task.Run(() => S101ChartQueryParser.Parse(response.RawObjectsJson), ct);
             S101SceneDiagnostics diag = S101SceneDiagnostics.Parse(response.RawSceneInfoJson);
-            EncLayerBuildResult built = await Task.Run(() => EncLayerBuilder.Build(scene), ct);
+            _lastSceneDiagnostics = diag;
+
+            S101ParseStats? parseStats = null;
+            S101ChartScene scene;
+            bool reusedVerifiedCoverage = false;
+            if (response.RawObjectsUtf8Pages is { Count: > 0 } utf8Pages)
+            {
+                scene = await Task.Run(() => S101ChartQueryParser.ParseCoverageAndBuoysFromUtf8(utf8Pages, out parseStats), ct);
+                CacheVerifiedCoverage(diag, scene, qryNx);
+            }
+            else if (response.RawObjectsJsonPages is { Count: > 0 } jsonPages)
+            {
+                scene = await Task.Run(() => S101ChartQueryParser.ParseMergedWithStats(jsonPages, out parseStats), ct);
+                CacheVerifiedCoverage(diag, scene, qryNx);
+            }
+            else if (diag.CommittedCells is { Count: > 0 } committed &&
+                     committed.All(c => _verifiedCoverageCache.TryGetValue((c.DatasetId, c.Edition, c.Updates), out var entry) &&
+                                        BoundsContains(entry.QueriedBounds, visible)))
+            {
+                reusedVerifiedCoverage = true;
+                var cachedObjects = new List<S101ChartObject>();
+                var cellSummaries = new List<S101CellSummary>();
+                for (int i = 0; i < committed.Count; i++)
+                {
+                    S101CommittedCellInfo c = committed[i];
+                    cellSummaries.Add(new S101CellSummary(i, c.DatasetId, c.OptimumDisplayScale));
+                    cachedObjects.AddRange(_verifiedCoverageCache[(c.DatasetId, c.Edition, c.Updates)].Objects);
+                }
+                GeoBoundsSummary? bounds = response.RenderPatch is { } rp
+                    ? new GeoBoundsSummary(rp.EffectiveBounds.WestLongitudeDegrees, rp.EffectiveBounds.SouthLatitudeDegrees,
+                        rp.EffectiveBounds.EastLongitudeDegrees, rp.EffectiveBounds.NorthLatitudeDegrees)
+                    : null;
+                scene = new S101ChartScene(S101ChartQueryParser.ExpectedSchema, "cached-verified", 0, cellSummaries, cachedObjects, bounds);
+                int covCount = cachedObjects.Count(o => string.Equals(o.FeatureCode, "DataCoverage", StringComparison.Ordinal));
+                parseStats = new S101ParseStats(0, cachedObjects.Count, 0, covCount, 0);
+            }
+            else
+            {
+                ClearVisualSceneOnly();
+                _lastLoadedSelectionBounds = selectionBounds;
+                _lastLoadedScaleBand = visible.ScaleBand;
+                _lastRenderedEffectiveBounds = null;
+                SetChartStatus(
+                    "해당 해역에 S-101 셀 없음",
+                    $"다중 셀 · 해당 해역에 S-101 셀 없음 (지구본만 표시){regionNote}");
+                return true;
+            }
+
+            Vector3D buildOrigin = _globe.CurrentOriginOffset;
+            double heightAbove = _globe.HeightAboveSurface;
+            CurvedChartBuildResult? curved = null;
+            EncLayerBuildResult? vectorBuilt = null;
+            IReadOnlyList<BuoyPickTarget> buoyTargets;
+            int coastCount;
+            int buoyCount;
+            double buoyBuildMs = 0;
+
+            if (response.RenderPatch is { } patch)
+            {
+                curved = await Task.Run(() => CurvedChartBuilder.Build(patch, scene, buildOrigin, heightAbove), ct);
+                var swBuoy = System.Diagnostics.Stopwatch.StartNew();
+                buoyTargets = await Task.Run(() => EncLayerBuilder.BuildBuoyTargets(scene), ct);
+                swBuoy.Stop();
+                buoyBuildMs = swBuoy.Elapsed.TotalMilliseconds;
+                coastCount = scene.Coastlines.Count();
+                buoyCount = scene.Buoys.Count();
+            }
+            else
+            {
+                vectorBuilt = await Task.Run(() => EncLayerBuilder.Build(scene, buildOrigin), ct);
+                buoyTargets = vectorBuilt.BuoyTargets;
+                coastCount = vectorBuilt.CoastlineCount;
+                buoyCount = vectorBuilt.BuoyCount;
+            }
+
+            if (response.Telemetry is { } tel && parseStats is not null)
+            {
+                string cacheTag = diag.Cache is { } dc
+                    ? $" diskHits={dc.DiskHits} diskMiss={dc.DiskMisses} memHits={dc.MemoryHits} luaMs={dc.PortrayalLuaMs:F0} lookupMs={dc.CacheLookupMs:F0} saveMs={dc.DiskSaveMs:F0}"
+                    : "";
+                _lastLoadTelemetrySummary =
+                    $"selMs={tel.SelectCellsMs:F1} loadMs={tel.LoadSceneMs:F1} renderMs={tel.RenderPatchMs:F1} infoMs={tel.SceneInfoMs:F1} " +
+                    $"queryMs={tel.QueryObjectsMs:F1} calls={tel.QueryCallCount} sceneLimits={tel.SceneLimitCount} maxDepth={tel.MaxSubdivisionDepth} " +
+                    $"jsonBytes={tel.QueryJsonBytes} parseMs={parseStats.ParseMilliseconds:F1} rawObjs={parseStats.RawObjectCount} " +
+                    $"dedupObjs={parseStats.DedupedObjectCount} dupObjs={parseStats.DuplicateObjectCount} covObjs={parseStats.DataCoverageCount} " +
+                    $"covReuse={reusedVerifiedCoverage} curvedMs={(curved?.BuildMilliseconds ?? 0):F1} buoyBuildMs={buoyBuildMs:F1}{cacheTag}";
+            }
 
             if (_isClosing || ct.IsCancellationRequested || gen != _sceneGeneration)
                 return false;
 
             _currentScene = scene;
-            _buoyTargets = built.BuoyTargets;
-            _selectedBuoy = null;
-            _lastSounding = null;
+            _buoyTargets = buoyTargets;
+            ClearInspectionSelection();
             _lastLoadedSelectionBounds = selectionBounds;
+            _lastLoadedVisibleBounds = visible;
             _lastLoadedScaleBand = visible.ScaleBand;
-            _globe.EncVisual.Content = built.Model;
-            _globe.SelectionVisual.Content = null;
-            FocusChartButton.IsEnabled = scene.Bounds is not null;
-            InspectionStatus.Text = "지표를 클릭하면 부표 선택 및 반경 10 km 내 관측 측심점을 조회합니다.";
+
+            if (curved is not null)
+            {
+                _currentCurvedChartModel = curved.Model;
+                _lastPlanarBitmap = curved.PlanarBitmap;
+                _lastRenderPatch = response.RenderPatch;
+                _lastRenderedEffectiveBounds = response.RenderPatch!.EffectiveBounds;
+                _lastRenderedScaleBand = visible.ScaleBand;
+                _globe.SetChartContent(_chartLayerVisible ? curved.Model : null, buildOrigin);
+                _globe.SetEncContent(null, default);
+            }
+            else
+            {
+                _currentCurvedChartModel = null;
+                _lastPlanarBitmap = null;
+                _lastRenderPatch = null;
+                _lastRenderedEffectiveBounds = null;
+                _globe.SetChartContent(null, default);
+                _globe.SetEncContent(_chartLayerVisible ? vectorBuilt!.Model : null, buildOrigin);
+            }
+
+            FocusChartMenuItem.IsEnabled = scene.Bounds is not null;
 
             string cellList = scene.Cells.Count > 0
                 ? string.Join(", ", scene.Cells.Select(c => c.DatasetId))
@@ -661,15 +1343,18 @@ public partial class MainWindow : Window
                 diagParts.Add($"건너뜀 {diag.SkippedCells}건");
             string diagNote = diagParts.Count > 0 ? $" · {string.Join(", ", diagParts)}" : "";
             string modeLabel = s101.Protected ? "보호 다중 셀" : "다중 셀";
+            string covNote = curved is not null ? $" · 커버리지 폴리곤 {curved.CoveragePolygonCount}개" : "";
 
-            SdkStatus.Text =
-                $"NEXORA {response.SdkVersion} · {modeLabel}({response.SelectedCells}개, 후보 {response.CandidateCellCount}개, 업데이트 {response.AppliedUpdates}건{diagNote}): " +
-                $"{cellList} · 전체 {scene.Objects.Count}개 (해안선 {built.CoastlineCount}, 부표 {built.BuoyCount}){regionNote}";
+            SetChartStatus(
+                $"{modeLabel} {response.SelectedCells}셀 · 업데이트 {response.AppliedUpdates}건",
+                $"NEXORA {response.SdkVersion} · {modeLabel}({response.SelectedCells}개, 후보 {response.CandidateCellCount}개, 업데이트 {response.AppliedUpdates}건{diagNote}{covNote}): " +
+                $"{cellList} · 전체 {scene.Objects.Count}개 (해안선 {coastCount}, 부표 {buoyCount}){regionNote}");
 
             return true;
         }
         catch (OperationCanceledException)
         {
+            _lastLoadTelemetrySummary = $"ExchangeCancelled(gen={gen}, sceneGen={_sceneGeneration})";
             return false;
         }
         catch (NexoraException error) when (error.ResultCode == NexoraResult.Authorization)
@@ -677,7 +1362,7 @@ public partial class MainWindow : Window
             if (_isClosing || gen != _sceneGeneration)
                 return false;
             ClearVisualSceneOnly();
-            SdkStatus.Text = $"보호 인증 오류 [Authorization] · {error.Message}";
+            SetChartStatus("⚠ 보호 인증 오류 (클릭해 확인)", $"보호 인증 오류 [Authorization] · {error.Message}", isWarning: true);
             return false;
         }
         catch (NexoraException error) when (error.ResultCode == NexoraResult.SceneLimit)
@@ -685,7 +1370,7 @@ public partial class MainWindow : Window
             if (_isClosing || gen != _sceneGeneration)
                 return false;
             string preserved = _currentScene is not null ? "이전 유효 장면 유지" : "표시 없음";
-            SdkStatus.Text = $"다중 셀 · 조회 상한 도달(65,536객체/64MiB 초과) · 더 확대하세요 ({preserved})";
+            SetChartStatus("⚠ 조회 상한 도달 · 더 확대하세요", $"다중 셀 · 조회 상한 도달(65,536객체/64MiB 초과) · 더 확대하세요 ({preserved})", isWarning: true);
             return false;
         }
         catch (Exception error) when (error is NexoraException or InvalidDataException or InvalidOperationException or IOException or ArgumentException or DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
@@ -695,12 +1380,12 @@ public partial class MainWindow : Window
             if (s101.Protected)
             {
                 ClearVisualSceneOnly();
-                SdkStatus.Text = $"보호 다중 셀 오류 · {error.Message}";
+                SetChartStatus("⚠ 보호 해도 오류 (클릭해 확인)", $"보호 다중 셀 오류 · {error.Message}", isWarning: true);
             }
             else
             {
                 string preserved = _currentScene is not null ? "이전 유효 장면 유지" : "표시 없음";
-                SdkStatus.Text = $"다중 셀 오류 · {error.Message} ({preserved})";
+                SetChartStatus("⚠ 해도 로드 오류 (클릭해 확인)", $"다중 셀 오류 · {error.Message} ({preserved})", isWarning: true);
             }
             return false;
         }
@@ -729,7 +1414,7 @@ public partial class MainWindow : Window
             if (s101.Protected)
             {
                 await ClearEncSceneAsync();
-                SdkStatus.Text = "보호 S-101(S101_protected=true)은 1~3단계에서 지원하지 않습니다.";
+                SetChartStatus("⚠ 보호 단일 셀 미지원", "보호 S-101 단일 셀은 미지원 · Exchange Set(S101_data_root)을 사용하세요.", isWarning: true);
                 return false;
             }
 
@@ -743,7 +1428,7 @@ public partial class MainWindow : Window
                 if (_nexoraSession is null)
                 {
                     await ClearEncSceneAsync();
-                    SdkStatus.Text = "SDK 로드 실패 · NEXORA.dll이 준비되지 않았습니다.";
+                    SetChartStatus("⚠ SDK 로드 실패", "SDK 로드 실패 · NEXORA.dll이 준비되지 않았습니다.", isWarning: true);
                     return false;
                 }
             }
@@ -752,11 +1437,11 @@ public partial class MainWindow : Window
             if (pathError is not null)
             {
                 await ClearEncSceneAsync();
-                SdkStatus.Text = $"경로 오류 · {pathError}";
+                SetChartStatus("⚠ 경로 오류", $"경로 오류 · {pathError}", isWarning: true);
                 return false;
             }
 
-            SdkStatus.Text = $"S-101 셀 여는 중: {Path.GetFileName(s101.SingleChart!)} ...";
+            SetChartStatus("단일 셀 여는 중…", $"S-101 셀 여는 중: {Path.GetFileName(s101.SingleChart!)} ...");
 
             NexoraChartQueryResponse response = await _nexoraSession.OpenSingleChartAndQueryAsync(
                 s101.FeatureCatalogue!,
@@ -764,17 +1449,20 @@ public partial class MainWindow : Window
                 s101.SingleChart!);
 
             S101ChartScene scene = await Task.Run(() => S101ChartQueryParser.Parse(response.RawJson));
-            EncLayerBuildResult built = await Task.Run(() => EncLayerBuilder.Build(scene));
+            Vector3D buildOrigin = _globe.CurrentOriginOffset;
+            EncLayerBuildResult built = await Task.Run(() => EncLayerBuilder.Build(scene, buildOrigin));
 
             _currentScene = scene;
             _buoyTargets = built.BuoyTargets;
-            _selectedBuoy = null;
-            _lastSounding = null;
+            _currentCurvedChartModel = null;
+            _lastPlanarBitmap = null;
+            _lastRenderPatch = null;
+            _lastRenderedEffectiveBounds = null;
+            ClearInspectionSelection();
             _lastLoadedSelectionBounds = null;
-            _globe.EncVisual.Content = built.Model;
-            _globe.SelectionVisual.Content = null;
-            FocusChartButton.IsEnabled = scene.Bounds is not null;
-            InspectionStatus.Text = "지표를 클릭하면 부표 선택 및 반경 10 km 내 관측 측심점을 조회합니다.";
+            _globe.SetChartContent(null, default);
+            _globe.SetEncContent(_chartLayerVisible ? built.Model : null, buildOrigin);
+            FocusChartMenuItem.IsEnabled = scene.Bounds is not null;
 
             if (focusAfterLoad && scene.Bounds is { } bounds)
             {
@@ -788,14 +1476,16 @@ public partial class MainWindow : Window
 
             if (built.CoastlineCount == 0 && built.BuoyCount == 0)
             {
-                SdkStatus.Text =
-                    $"셀 {cellLabel} 열림 · 표시할 해안선/부표 없음 (전체 {scene.Objects.Count}개 · 미해석 {scene.UnavailableCount} · 비공간 {scene.NonSpatialCount})";
+                SetChartStatus(
+                    $"단일 셀 {cellLabel} · 표시 객체 없음",
+                    $"셀 {cellLabel} 열림 · 표시할 해안선/부표 없음 (전체 {scene.Objects.Count}개 · 미해석 {scene.UnavailableCount} · 비공간 {scene.NonSpatialCount})");
             }
             else
             {
-                SdkStatus.Text =
+                SetChartStatus(
+                    $"단일 셀 {cellLabel} ({scene.Objects.Count}객체)",
                     $"NEXORA {response.SdkVersion} · 셀 {cellLabel} · 전체 {scene.Objects.Count}개 " +
-                    $"(해안선 {built.CoastlineCount}, 부표 {built.BuoyCount} · 미해석 {scene.UnavailableCount}, 비공간 {scene.NonSpatialCount}) · 단순 지오메트리 표현";
+                    $"(해안선 {built.CoastlineCount}, 부표 {built.BuoyCount} · 미해석 {scene.UnavailableCount}, 비공간 {scene.NonSpatialCount}) · 단순 지오메트리 표현");
             }
 
             return true;
@@ -803,7 +1493,7 @@ public partial class MainWindow : Window
         catch (Exception error) when (error is NexoraException or InvalidDataException or InvalidOperationException or IOException)
         {
             await ClearEncSceneAsync();
-            SdkStatus.Text = $"S-101 열기 실패 · {error.Message} · 기존 ENC 레이어 초기화됨";
+            SetChartStatus("⚠ 단일 셀 열기 실패", $"S-101 열기 실패 · {error.Message} · 기존 ENC 레이어 초기화됨", isWarning: true);
             return false;
         }
         finally
@@ -812,18 +1502,47 @@ public partial class MainWindow : Window
         }
     }
 
+    private void CacheVerifiedCoverage(S101SceneDiagnostics diag, S101ChartScene scene, NxGeoBounds queriedBounds)
+    {
+        if (diag.CommittedCells is not { Count: > 0 } committed)
+            return;
+
+        foreach (S101CommittedCellInfo cell in committed)
+        {
+            var covAndBuoys = scene.Objects
+                .Where(o => string.Equals(o.DatasetId, cell.DatasetId, StringComparison.Ordinal) &&
+                            (string.Equals(o.FeatureCode, "DataCoverage", StringComparison.Ordinal) ||
+                             o.FeatureCode.Contains("Buoy", StringComparison.Ordinal)))
+                .ToList();
+            if (!covAndBuoys.Any(o => string.Equals(o.FeatureCode, "DataCoverage", StringComparison.Ordinal)))
+                continue;
+
+            var key = (cell.DatasetId, cell.Edition, cell.Updates);
+            // 더 넓은 범위로 이미 검증된 커버리지 캐시가 있으면 좁은 뷰 조회로 축소 덮어쓰기하지 않는다.
+            if (_verifiedCoverageCache.TryGetValue(key, out var existing) &&
+                BoundsContains(existing.QueriedBounds, queriedBounds))
+            {
+                continue;
+            }
+
+            _verifiedCoverageCache[key] = (queriedBounds, covAndBuoys);
+        }
+    }
+
     private void ClearVisualSceneOnly()
     {
         _sceneGeneration++;
         _soundingRequestId++;
         _currentScene = null;
+        _currentCurvedChartModel = null;
+        _lastPlanarBitmap = null;
+        _lastRenderPatch = null;
+        _lastRenderedEffectiveBounds = null;
         _buoyTargets = Array.Empty<BuoyPickTarget>();
-        _selectedBuoy = null;
-        _lastSounding = null;
-        _globe.EncVisual.Content = null;
-        _globe.SelectionVisual.Content = null;
-        FocusChartButton.IsEnabled = false;
-        InspectionStatus.Text = "지표를 클릭하면 부표 선택 및 반경 10 km 내 관측 측심점을 조회합니다.";
+        ClearInspectionSelection();
+        _globe.SetChartContent(null, default);
+        _globe.SetEncContent(null, default);
+        FocusChartMenuItem.IsEnabled = false;
     }
 
     private async Task ClearEncSceneAsync()
@@ -953,13 +1672,24 @@ public partial class MainWindow : Window
         return frame;
     }
 
+    internal RenderTargetBitmap RenderFullWindowBitmap(int width, int height)
+    {
+        var target = (UIElement)Content;
+        target.Measure(new Size(width, height));
+        target.Arrange(new Rect(0, 0, width, height));
+        target.UpdateLayout();
+        var frame = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        frame.Render(target);
+        return frame;
+    }
+
     internal void CheckGlobe()
     {
         if (_globe.Longitude != Settings.Viewer.Longitude || _globe.Latitude != Settings.Viewer.Latitude
             || _globe.Distance != Settings.Viewer.Distance || _globe.TiltDegrees != 0.0)
             throw new InvalidOperationException("설정의 초기 카메라 위치가 적용되지 않았습니다.");
 
-        if (_globe.TextureWidth is not (21600 or 5400) || GlobeViewport.Children.Count != 3)
+        if (_globe.TextureWidth is not (21600 or 5400) || GlobeViewport.Children.Count != 4)
             throw new InvalidOperationException("지구본 표면을 초기화하지 못했습니다.");
 
         double longitude = _globe.Longitude;

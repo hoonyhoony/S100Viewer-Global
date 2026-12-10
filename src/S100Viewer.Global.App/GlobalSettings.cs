@@ -16,11 +16,30 @@ internal sealed record S101Settings(
     string? OemModule = null,
     bool Protected = false);
 
-internal sealed record GlobeViewSettings(double Longitude = 126.0, double Latitude = 35.0, double Distance = 3.6)
+internal sealed record GlobeViewSettings(
+    double Longitude = 126.0,
+    double Latitude = 35.0,
+    double Distance = 3.6,
+    double? InitialDisplayScale = null,
+    uint DisplayMode = 0,
+    bool PreparedCacheEnabled = true,
+    uint PreparedCacheMaxMiB = 2048,
+    string? PreparedCacheDirectory = null)
 {
-    public const double MinimumDistance = 1.025;
+    public const double MinimumDistance = 1.000005;
     public const double MaximumDistance = 12;
     public const double LatitudeLimit = 89.9;
+
+    internal static string DefaultPreparedCacheDirectory =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "S100Viewer-Global",
+            "NEXORA.PreparedCache");
+
+    internal string EffectivePreparedCacheDirectory =>
+        string.IsNullOrWhiteSpace(PreparedCacheDirectory)
+            ? DefaultPreparedCacheDirectory
+            : PreparedCacheDirectory;
 }
 
 internal sealed record GlobalSettings(S101Settings S101, GlobeViewSettings Viewer)
@@ -101,6 +120,44 @@ internal sealed record GlobalSettings(S101Settings S101, GlobeViewSettings Viewe
             return parsed;
         }
 
+        double? OptionalNumber(string key, double min, double max)
+        {
+            if (!values.TryGetValue($"Viewer/{key}", out string? value) || value.Length == 0)
+                return null;
+
+            if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
+                || !double.IsFinite(parsed) || parsed < min || parsed > max)
+                throw new FormatException($"{key}는 {min}부터 {max} 사이의 유한한 값이어야 합니다.");
+
+            return parsed;
+        }
+
+        bool ViewerBool(string key, bool fallback)
+        {
+            if (!values.TryGetValue($"Viewer/{key}", out string? value) || value.Length == 0)
+                return fallback;
+            if (!bool.TryParse(value, out bool parsed))
+                throw new FormatException($"{key}는 true 또는 false여야 합니다.");
+            return parsed;
+        }
+
+        string? ViewerLocalPath(string key)
+        {
+            if (!values.TryGetValue($"Viewer/{key}", out string? value) || value.Length == 0)
+                return null;
+            if (value.StartsWith(@"\\", StringComparison.Ordinal) || value.StartsWith("//", StringComparison.Ordinal) ||
+                value.Contains("://", StringComparison.Ordinal) ||
+                (Path.IsPathRooted(value) && !Path.IsPathFullyQualified(value)))
+                throw new FormatException($"{key}에는 로컬 절대 경로 또는 설정 기준 상대 경로를 지정하세요.");
+            return Path.GetFullPath(value, directory);
+        }
+
+        double? initialDisplayScale = OptionalNumber("view_display_scale", 100.0, 50_000_000.0);
+        uint displayMode = (uint)Math.Round(Number("display_mode", Defaults.Viewer.DisplayMode, 0, 2));
+        bool cacheEnabled = ViewerBool("prepared_cache_enabled", Defaults.Viewer.PreparedCacheEnabled);
+        uint cacheMaxMiB = (uint)Math.Round(Number("prepared_cache_maximum_mebibytes", Defaults.Viewer.PreparedCacheMaxMiB, 1, 4096));
+        string? cacheDir = ViewerLocalPath("prepared_cache_directory");
+
         return new GlobalSettings(
             new S101Settings(
                 LocalPath("S101_feature_catalogue"), LocalPath("S101_portrayal_catalogue"),
@@ -112,6 +169,11 @@ internal sealed record GlobalSettings(S101Settings S101, GlobeViewSettings Viewe
                 Number("view_center_latitude", Defaults.Viewer.Latitude,
                     -GlobeViewSettings.LatitudeLimit, GlobeViewSettings.LatitudeLimit),
                 Number("globe_camera_distance", Defaults.Viewer.Distance,
-                    GlobeViewSettings.MinimumDistance, GlobeViewSettings.MaximumDistance)));
+                    GlobeViewSettings.MinimumDistance, GlobeViewSettings.MaximumDistance),
+                initialDisplayScale,
+                displayMode,
+                cacheEnabled,
+                cacheMaxMiB,
+                cacheDir));
     }
 }

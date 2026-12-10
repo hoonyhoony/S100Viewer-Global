@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Media.Imaging;
 using S100Viewer.Global.NexoraInterop;
 
 namespace S100Viewer.Global.App;
@@ -40,6 +41,41 @@ public partial class App : Application
         if (e.Args.Length > 0 && e.Args[0] == "--smoke-stage4")
         {
             _ = RunSmokeStage4Async(e.Args);
+            return;
+        }
+        if (e.Args.Length > 0 && e.Args[0] == "--smoke-stage5")
+        {
+            _ = RunSmokeStage5Async(e.Args);
+            return;
+        }
+        if (e.Args.Length > 0 && e.Args[0] == "--smoke-stage51")
+        {
+            _ = RunSmokeStage51Async(e.Args);
+            return;
+        }
+        if (e.Args.Length > 0 && e.Args[0] == "--smoke-stage52")
+        {
+            _ = RunSmokeStage52Async(e.Args);
+            return;
+        }
+        if (e.Args.Length > 0 && e.Args[0] == "--smoke-stage53")
+        {
+            _ = RunSmokeStage53Async(e.Args);
+            return;
+        }
+        if (e.Args.Length > 0 && e.Args[0] == "--smoke-stage54")
+        {
+            _ = RunSmokeStage54Async(e.Args);
+            return;
+        }
+        if (e.Args.Length > 0 && e.Args[0] == "--smoke-stage55")
+        {
+            _ = RunSmokeStage55Async(e.Args);
+            return;
+        }
+        if (e.Args.Length > 0 && e.Args[0] == "--bench-stage52-first")
+        {
+            _ = RunBenchStage52FirstAsync(e.Args);
             return;
         }
 
@@ -634,7 +670,7 @@ public partial class App : Application
                 }
 
                 // 2. 정상 한국 보호 Exchange Set 로드 — 부산항 (129.08E, 35.05N)
-                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, overrideSettings: settings.S101))
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, overrideSettings: settings.S101, renderPortrayalPatch: false))
                     throw new InvalidOperationException($"부산항 보호 로드 실패: {window.CurrentSdkStatus}");
                 watch.Stop();
                 proc.Refresh();
@@ -669,7 +705,7 @@ public partial class App : Application
 
                 // 3. 인천항 (126.60E, 37.45N, 45도) 전환 -> 셀 교체 및 이전 부표/측심 초기화 확인
                 window.Globe.FocusOn(126.60, 37.45, 1.05, 45.0);
-                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, overrideSettings: settings.S101))
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, overrideSettings: settings.S101, renderPortrayalPatch: false))
                     throw new InvalidOperationException($"인천항 보호 로드 실패: {window.CurrentSdkStatus}");
                 if (window.SelectedBuoy is not null || window.LastSounding is not null)
                     throw new InvalidOperationException("인천 전환 후 이전 부산 부표/측심 선택이 남아 있습니다.");
@@ -698,7 +734,7 @@ public partial class App : Application
 
                 // 4. 부산 복귀 및 빠른 A->B->A 전환 확인
                 window.Globe.FocusOn(settings.Viewer.Longitude, settings.Viewer.Latitude, settings.Viewer.Distance, 0.0);
-                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, overrideSettings: settings.S101))
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, overrideSettings: settings.S101, renderPortrayalPatch: false))
                     throw new InvalidOperationException($"부산 복귀 실패: {window.CurrentSdkStatus}");
                 string returnedCells = string.Join(",", window.CurrentScene!.Cells.Select(c => c.DatasetId));
                 if (returnedCells != busanCells)
@@ -731,6 +767,916 @@ public partial class App : Application
         {
             File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "S100Viewer-Global-smoke-stage4-error.txt"), error.ToString());
             Shutdown(1);
+        }
+    }
+
+    private async Task RunSmokeStage5Async(string[] args)
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        try
+        {
+            if (args.Length is < 2 or > 3)
+                throw new ArgumentException("--smoke-stage5 <korea settings 파일> [캡처 출력 폴더]");
+
+            GlobalSettings settings = GlobalSettings.Read(args[1]);
+            string? captureDir = args.Length == 3 ? args[2] : null;
+            if (captureDir is not null)
+                Directory.CreateDirectory(captureDir);
+
+            var log = new List<string>();
+            var proc = System.Diagnostics.Process.GetCurrentProcess();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var window = new MainWindow(settings, autoLoadChart: false);
+            try
+            {
+                const double vw = 1200.0;
+                const double vh = 760.0;
+
+                // 1. 부산항 곡면 PC/Lua 해도 첫 화면 로드
+                window.Globe.FocusOn(settings.Viewer.Longitude, settings.Viewer.Latitude, settings.Viewer.Distance, 0.0);
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"부산 곡면 해도 로드 실패: {window.CurrentSdkStatus}");
+                watch.Stop();
+                proc.Refresh();
+
+                RenderPatchData patch = window.LastRenderPatch ?? throw new InvalidOperationException("RenderPatchData null");
+                BitmapSource planarBmp = window.LastPlanarBitmap ?? throw new InvalidOperationException("LastPlanarBitmap null");
+                S101ChartScene busanScene = window.CurrentScene ?? throw new InvalidOperationException("부산 scene null");
+                if (window.Globe.ChartVisual.Content is null || window.Globe.EncVisual.Content is not null)
+                    throw new InvalidOperationException("곡면 해도 레이어 활성 또는 기존 노란선/빨간점 비표시 조건 불일치");
+
+                var bmpFullFront = window.RenderFullWindowBitmap((int)vw, (int)vh);
+                var bmpGlobeFront = window.RenderViewportBitmap((int)vw, (int)vh);
+
+                log.Add($"BusanCurvedFront: firstValidMs={watch.Elapsed.TotalMilliseconds:F1} peakMB={proc.PeakWorkingSet64 / (1024.0 * 1024.0):F1} " +
+                        $"patch={patch.Width}x{patch.Height} proj={patch.ProjectionType} m/px={patch.GroundMetersPerPixel:F2} " +
+                        $"renderMs={patch.RenderMilliseconds:F1} fallbacks={patch.PortrayalFallbacks} status=[{window.CurrentSdkStatus}]");
+
+                // 2. 부산 45도 기울임 + 부표 클릭 -> 객체·측심 정보 카드 표시
+                S101ChartObject busanBuoy = busanScene.Buoys.First();
+                GeoPoint bp = busanBuoy.Parts[0].Coordinates[0];
+                window.Globe.FocusOn(bp.LongitudeDegrees, bp.LatitudeDegrees, 1.032, 45.0);
+                window.UpdateCameraStatus();
+                if (!window.Globe.TryProjectGeoToViewportDip(bp.LongitudeDegrees, bp.LatitudeDegrees, EncLayerBuilder.BuoyPickRadius, vw, vh - 80, out Point buoyDip))
+                    throw new InvalidOperationException("부산 부표 투영 실패");
+                await window.InspectAtViewportDipAsync(buoyDip, vw, vh - 80);
+                if (window.SelectedBuoy is null || window.LastSounding is null)
+                    throw new InvalidOperationException($"부표/측심 조회 실패: {window.CurrentInspectionStatus}");
+                log.Add($"BusanTilt45Card: {window.CurrentInspectionStatus}");
+                var bmpFullTiltCard = window.RenderFullWindowBitmap((int)vw, (int)vh);
+
+                // 3. 인천항 전환 후 부산 복귀
+                window.Globe.FocusOn(126.60, 37.45, 1.045, 45.0);
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"인천 곡면 해도 로드 실패: {window.CurrentSdkStatus}");
+                var bmpIncheon = window.RenderViewportBitmap((int)vw, (int)vh);
+                log.Add($"IncheonCurved: {window.CurrentSdkStatus}");
+
+                if (captureDir is not null)
+                {
+                    SavePng(planarBmp, Path.Combine(captureDir, "stage5-busan-planar.png"));
+                    SavePng(bmpGlobeFront, Path.Combine(captureDir, "stage5-busan-curved-front.png"));
+                    SavePng(bmpFullFront, Path.Combine(captureDir, "stage5-ui-front.png"));
+                    SavePng(bmpFullTiltCard, Path.Combine(captureDir, "stage5-ui-tilt45-card.png"));
+                    SavePng(bmpIncheon, Path.Combine(captureDir, "stage5-incheon-curved-tilt45.png"));
+                    File.WriteAllLines(Path.Combine(captureDir, "stage5-smoke-report.txt"), log);
+                }
+            }
+            finally
+            {
+                window.Close();
+            }
+
+            Shutdown(0);
+        }
+        catch (Exception error)
+        {
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "S100Viewer-Global-smoke-stage5-error.txt"), error.ToString());
+            Shutdown(1);
+        }
+    }
+
+    private async Task RunSmokeStage51Async(string[] args)
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        try
+        {
+            if (args.Length is < 2 or > 3)
+                throw new ArgumentException("--smoke-stage51 <korea settings 파일> [캡처 출력 폴더]");
+
+            GlobalSettings settings = GlobalSettings.Read(args[1]);
+            string? captureDir = args.Length == 3 ? args[2] : null;
+            if (captureDir is not null)
+                Directory.CreateDirectory(captureDir);
+
+            var log = new List<string>();
+            var proc = System.Diagnostics.Process.GetCurrentProcess();
+            const double vw = 1200.0;
+            const double vh = 760.0;
+
+            var swFirst = System.Diagnostics.Stopwatch.StartNew();
+            var window = new MainWindow(settings, autoLoadChart: false);
+            try
+            {
+                // 1. 부산 첫 유효 화면 계측 (Stage 5와 동일 기준: RefreshExchangeSceneForCurrentViewAsync 완료 시점)
+                window.Globe.FocusOn(129.08, 35.05, 1.038, 0.0);
+                window.UpdateCameraStatus();
+                var swValid = System.Diagnostics.Stopwatch.StartNew();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"부산 초기 로드 실패: {window.CurrentSdkStatus}");
+                swValid.Stop();
+                var bmpBusanFront = window.RenderFullWindowBitmap((int)vw, (int)vh);
+                swFirst.Stop();
+                proc.Refresh();
+
+                RenderPatchData busanPatch = window.LastRenderPatch ?? throw new InvalidOperationException("Busan patch null");
+                log.Add($"BusanFirstDisplay: firstValidMs={swValid.Elapsed.TotalMilliseconds:F1} totalWithCaptureMs={swFirst.Elapsed.TotalMilliseconds:F1} renderMs={busanPatch.RenderMilliseconds:F1} " +
+                        $"scale=1:{busanPatch.EffectiveDisplayScale:F0} m/px={busanPatch.GroundMetersPerPixel:F2} peakMB={proc.PeakWorkingSet64 / (1024.0 * 1024.0):F1}");
+                log.Add($"BusanTelemetry: {window.LastLoadTelemetrySummary}");
+
+                // 2. 같은 해역 내 팬(비트맵 캡처 제외한 실제 화면 반응 시간 + 선명한 해도 완성 시간)
+                var inputTimes = new List<double>();
+                for (int i = 0; i < 30; i++)
+                {
+                    var swIn = System.Diagnostics.Stopwatch.StartNew();
+                    window.Globe.Orbit((i % 2 == 0) ? 4 : -4, 0);
+                    window.UpdateCameraStatus();
+                    swIn.Stop();
+                    inputTimes.Add(swIn.Elapsed.TotalMilliseconds);
+                }
+                inputTimes.Sort();
+                double avgPanInputMs = inputTimes.Average();
+                double p95PanInputMs = inputTimes[(int)(inputTimes.Count * 0.95) - 1];
+                var swPanHit = System.Diagnostics.Stopwatch.StartNew();
+                bool hitOk = await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh);
+                swPanHit.Stop();
+                log.Add($"PanTiming(noBitmapCapture): inputAvgMs={avgPanInputMs:F3} inputP95Ms={p95PanInputMs:F3} sharpChartOk={hitOk} sharpCompleteMs={swPanHit.Elapsed.TotalMilliseconds:F2}");
+
+                // 3. 같은 셀 내 줌인 (실제 줌 입력 반응 시간 + 선명한 해도 재렌더 시간) & 커서 앵커 정밀도 (0도, 45도)
+                foreach (double tilt in new[] { 0.0, 45.0 })
+                {
+                    window.Globe.FocusOn(129.08, 35.05, 1.038, tilt);
+                    var cursor = new Point(420, 310);
+                    if (!window.Globe.TryPickSurfaceGeo(cursor, vw, vh, out double lon0, out double lat0))
+                        throw new InvalidOperationException($"커서 지리점 획득 실패 tilt={tilt}");
+                    var swZoomIn = System.Diagnostics.Stopwatch.StartNew();
+                    window.Globe.ZoomAt(120, cursor, vw, vh);
+                    window.UpdateCameraStatus();
+                    swZoomIn.Stop();
+                    if (!window.Globe.TryProjectGeoToViewportDip(lon0, lat0, 1.0, vw, vh, out Point afterDip))
+                        throw new InvalidOperationException($"커서 재투영 실패 tilt={tilt}");
+                    double driftPx = (afterDip - cursor).Length;
+                    if (driftPx > 2.0)
+                        throw new InvalidOperationException($"커서 앵커 줌 오차 초과 tilt={tilt}: {driftPx:F2}px");
+                    log.Add($"CursorAnchorZoom(tilt={tilt:F0}): inputMs={swZoomIn.Elapsed.TotalMilliseconds:F3} driftPx={driftPx:F4}");
+                }
+
+                // 4. 부산 실제 부표 위치에서 근접(1.000060R, tilt=45) 및 최대 확대(1.000006R) 비교
+                S101ChartScene busanScene = window.CurrentScene ?? throw new InvalidOperationException("Busan scene null");
+                S101ChartObject busanBuoy = busanScene.Buoys
+                    .OrderBy(b =>
+                    {
+                        GeoPoint p = b.Parts[0].Coordinates[0];
+                        return Math.Abs(p.LongitudeDegrees - 129.08) + Math.Abs(p.LatitudeDegrees - 35.05);
+                    })
+                    .First();
+                GeoPoint buoyPt = busanBuoy.Parts[0].Coordinates[0];
+
+                window.Globe.FocusOn(129.08, 35.05, 1.00006, 45.0);
+                window.UpdateCameraStatus();
+                var swZoomSharp = System.Diagnostics.Stopwatch.StartNew();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"부산 근접 확대 실패: {window.CurrentSdkStatus} | {window.LastLoadTelemetrySummary}");
+                swZoomSharp.Stop();
+                RenderPatchData closePatch = window.LastRenderPatch!;
+                var (closeScreenMpp, closeScreenScale) = window.Globe.ComputeCenterGroundScale(vw, vh);
+                log.Add($"BusanCloseZoom: dist={window.Globe.Distance:F6}R sharpCompleteMs={swZoomSharp.Elapsed.TotalMilliseconds:F1} " +
+                        $"screenScale=1:{closeScreenScale:F1} screenMpp={closeScreenMpp:F4} sdkScale=1:{closePatch.EffectiveDisplayScale:F1} sdkMpp={closePatch.GroundMetersPerPixel:F4}");
+                var bmpBusanClose = window.RenderFullWindowBitmap((int)vw, (int)vh);
+
+                // 실제 부표 위치 최대 확대 (1.000006R)
+                window.Globe.FocusOn(buoyPt.LongitudeDegrees, buoyPt.LatitudeDegrees, 1.000006, 0.0);
+                window.UpdateCameraStatus();
+                var swBuoyMax = System.Diagnostics.Stopwatch.StartNew();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"부산 부표 최대 확대 실패 ({buoyPt.LongitudeDegrees:F5},{buoyPt.LatitudeDegrees:F5}): {window.CurrentSdkStatus}");
+                swBuoyMax.Stop();
+                RenderPatchData buoyMaxPatch = window.LastRenderPatch!;
+                var (buoyScreenMpp, buoyScreenScale) = window.Globe.ComputeCenterGroundScale(vw, vh);
+                log.Add($"BusanBuoyMaxZoom: id={busanBuoy.DatasetId}#{busanBuoy.SourceFeatureId} lon={buoyPt.LongitudeDegrees:F5} lat={buoyPt.LatitudeDegrees:F5} " +
+                        $"dist={window.Globe.Distance:F6}R sharpCompleteMs={swBuoyMax.Elapsed.TotalMilliseconds:F1} " +
+                        $"screenScale=1:{buoyScreenScale:F1} screenMpp={buoyScreenMpp:F4} sdkScale=1:{buoyMaxPatch.EffectiveDisplayScale:F1} sdkMpp={buoyMaxPatch.GroundMetersPerPixel:F4}");
+                var bmpBuoyMax = window.RenderFullWindowBitmap((int)vw, (int)vh);
+
+                // 5. 서해안 (125.872E, 35.303N, 1.025R) 가장자리 충전 및 1:100 최대 확대
+                window.Globe.FocusOn(125.872, 35.303, 1.025, 0.0);
+                window.UpdateCameraStatus();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"서해안 1.025R 로드 실패: {window.CurrentSdkStatus}");
+                RenderPatchData wcPatch = window.LastRenderPatch!;
+                if (!window.Globe.TryComputeVisibleBounds(vw, vh, out VisibleSurfaceBounds wcVis))
+                    throw new InvalidOperationException("서해안 가시 범위 계산 실패");
+                bool coversW = wcPatch.EffectiveBounds.WestLongitudeDegrees <= wcVis.WestLongitudeDegrees + 1e-4;
+                bool coversE = wcPatch.EffectiveBounds.EastLongitudeDegrees >= wcVis.EastLongitudeDegrees - 1e-4;
+                bool coversS = wcPatch.EffectiveBounds.SouthLatitudeDegrees <= wcVis.SouthLatitudeDegrees + 1e-4;
+                bool coversN = wcPatch.EffectiveBounds.NorthLatitudeDegrees >= wcVis.NorthLatitudeDegrees - 1e-4;
+                log.Add($"WestCoast1025: vis=({wcVis.WestLongitudeDegrees:F4},{wcVis.SouthLatitudeDegrees:F4},{wcVis.EastLongitudeDegrees:F4},{wcVis.NorthLatitudeDegrees:F4}) " +
+                        $"eff=({wcPatch.EffectiveBounds.WestLongitudeDegrees:F4},{wcPatch.EffectiveBounds.SouthLatitudeDegrees:F4},{wcPatch.EffectiveBounds.EastLongitudeDegrees:F4},{wcPatch.EffectiveBounds.NorthLatitudeDegrees:F4}) " +
+                        $"coversEdges=({coversW},{coversS},{coversE},{coversN})");
+                var bmpWc1025 = window.RenderFullWindowBitmap((int)vw, (int)vh);
+
+                // 서해안 1:100 최대 확대 (Distance = 1.000006R)
+                window.Globe.FocusOn(125.872, 35.303, 1.000006, 0.0);
+                window.UpdateCameraStatus();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"서해안 1:100 확대 실패: {window.CurrentSdkStatus}");
+                RenderPatchData wcMaxPatch = window.LastRenderPatch!;
+                log.Add($"WestCoastMaxZoom: dist={window.Globe.Distance:F6}R scale=1:{wcMaxPatch.EffectiveDisplayScale:F1} m/px={wcMaxPatch.GroundMetersPerPixel:F4}");
+                var bmpWcMax = window.RenderFullWindowBitmap((int)vw, (int)vh);
+
+                // 6. 부산 -> 인천 -> 부산 재방문 속도 측정
+                var swIncheon = System.Diagnostics.Stopwatch.StartNew();
+                window.Globe.FocusOn(126.60, 37.45, 1.045, 0.0);
+                window.UpdateCameraStatus();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"인천 전환 실패: {window.CurrentSdkStatus}");
+                swIncheon.Stop();
+
+                var swReturn = System.Diagnostics.Stopwatch.StartNew();
+                window.Globe.FocusOn(129.08, 35.05, 1.038, 0.0);
+                window.UpdateCameraStatus();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"부산 복귀 실패: {window.CurrentSdkStatus}");
+                swReturn.Stop();
+                log.Add($"BusanToIncheonMs={swIncheon.Elapsed.TotalMilliseconds:F1} IncheonToBusanMs={swReturn.Elapsed.TotalMilliseconds:F1}");
+
+                if (captureDir is not null)
+                {
+                    SavePng(bmpBusanFront, Path.Combine(captureDir, "after-busan-front.png"));
+                    SavePng(bmpBusanClose, Path.Combine(captureDir, "after-busan-tilt45-close.png"));
+                    SavePng(bmpBuoyMax, Path.Combine(captureDir, "after-busan-buoy-maxzoom.png"));
+                    SavePng(bmpWc1025, Path.Combine(captureDir, "after-westcoast-1025.png"));
+                    SavePng(bmpWcMax, Path.Combine(captureDir, "after-westcoast-maxzoom100.png"));
+                    File.WriteAllLines(Path.Combine(captureDir, "stage51-smoke-report.txt"), log);
+                }
+            }
+            finally
+            {
+                window.Close();
+            }
+
+            Shutdown(0);
+        }
+        catch (Exception error)
+        {
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "S100Viewer-Global-smoke-stage51-error.txt"), error.ToString());
+            Shutdown(1);
+        }
+    }
+
+    private static Task WaitNextRenderedFrameAsync()
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        EventHandler? handler = null;
+        handler = (_, _) =>
+        {
+            System.Windows.Media.CompositionTarget.Rendering -= handler;
+            tcs.TrySetResult();
+        };
+        System.Windows.Media.CompositionTarget.Rendering += handler;
+        return tcs.Task;
+    }
+
+    private async Task RunBenchStage52FirstAsync(string[] args)
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        try
+        {
+            if (args.Length is < 2 or > 3)
+                throw new ArgumentException("--bench-stage52-first <settings> [out.txt]");
+
+            var swProc = System.Diagnostics.Stopwatch.StartNew();
+            GlobalSettings settings = GlobalSettings.Read(args[1]);
+            string? outFile = args.Length == 3 ? args[2] : null;
+            var log = new List<string>();
+            var proc = System.Diagnostics.Process.GetCurrentProcess();
+
+            var window = new MainWindow(settings, autoLoadChart: false)
+            {
+                Width = 1200,
+                Height = 760,
+                Left = 40,
+                Top = 40,
+                WindowStartupLocation = WindowStartupLocation.Manual
+            };
+
+            try
+            {
+                window.Show();
+                await WaitNextRenderedFrameAsync();
+                double firstGlobeMs = swProc.Elapsed.TotalMilliseconds;
+
+                double vw = window.GlobeSurface.ActualWidth > 1 ? window.GlobeSurface.ActualWidth : 1200.0;
+                double vh = window.GlobeSurface.ActualHeight > 1 ? window.GlobeSurface.ActualHeight : 760.0;
+                if (settings.Viewer.InitialDisplayScale is { } initScale)
+                    window.Globe.FocusOnScale(settings.Viewer.Longitude, settings.Viewer.Latitude, initScale, vw, vh, 0.0);
+                else
+                    window.Globe.FocusOn(settings.Viewer.Longitude, settings.Viewer.Latitude, settings.Viewer.Distance, 0.0);
+                window.UpdateCameraStatus();
+
+                var swLoad = System.Diagnostics.Stopwatch.StartNew();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"부산 로드 실패: {window.CurrentSdkStatus}");
+                await WaitNextRenderedFrameAsync();
+                swLoad.Stop();
+                double firstChartTotalMs = swProc.Elapsed.TotalMilliseconds;
+                proc.Refresh();
+
+                RenderPatchData patch = window.LastRenderPatch ?? throw new InvalidOperationException("patch null");
+                var (mppX, scaleX, mppY, scaleY) = window.Globe.ComputeCenterHorizontalAndVerticalScale(vw, vh);
+                log.Add($"FirstFrame: globeMs={firstGlobeMs:F1} loadToFrameMs={swLoad.Elapsed.TotalMilliseconds:F1} procToChartMs={firstChartTotalMs:F1} " +
+                        $"tex={window.Globe.TextureWidth}x{window.Globe.TextureHeight} peakMB={proc.PeakWorkingSet64 / (1024.0 * 1024.0):F1}");
+                log.Add($"Scale: vw={vw:F0}x{vh:F0} screenX=1:{scaleX:F0}({mppX:F2}m/DIP) screenY=1:{scaleY:F0}({mppY:F2}m/DIP) " +
+                        $"sdk=1:{patch.EffectiveDisplayScale:F0}({patch.GroundMetersPerPixel:F2}m/texel) req=1:{patch.RequestedDisplayScale:F0} mode={patch.DisplayMode}");
+                log.Add($"Telemetry: {window.LastLoadTelemetrySummary}");
+                if (window.LastSceneDiagnostics?.CellTimings is { Count: > 0 } timings)
+                {
+                    string cells = string.Join("; ", timings.Select(t =>
+                        $"{t.DatasetId.Split(':').Last()}[m={t.ModelSource},c={t.CompiledSource},hit={t.PreparedCacheHit},lua={t.LuaMs:F0}ms,unp={(t.ModelUnprotectUs + t.CompiledUnprotectUs) / 1000.0:F1}ms]"));
+                    log.Add($"CellTimings: {cells}");
+                }
+
+                // In-process Busan -> Incheon -> Busan revisit
+                var swInch = System.Diagnostics.Stopwatch.StartNew();
+                window.Globe.FocusOnScale(126.60, 37.45, 175000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"인천 전환 실패: {window.CurrentSdkStatus}");
+                await WaitNextRenderedFrameAsync();
+                swInch.Stop();
+
+                var swRet = System.Diagnostics.Stopwatch.StartNew();
+                if (settings.Viewer.InitialDisplayScale is { } s2)
+                    window.Globe.FocusOnScale(settings.Viewer.Longitude, settings.Viewer.Latitude, s2, vw, vh, 0.0);
+                else
+                    window.Globe.FocusOn(settings.Viewer.Longitude, settings.Viewer.Latitude, settings.Viewer.Distance, 0.0);
+                window.UpdateCameraStatus();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"부산 복귀 실패: {window.CurrentSdkStatus}");
+                await WaitNextRenderedFrameAsync();
+                swRet.Stop();
+                log.Add($"Revisit: busanToIncheonMs={swInch.Elapsed.TotalMilliseconds:F1} incheonToBusanMs={swRet.Elapsed.TotalMilliseconds:F1} returnTelemetry=[{window.LastLoadTelemetrySummary}]");
+
+                if (outFile is not null)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outFile))!);
+                    File.WriteAllLines(outFile, log);
+                }
+            }
+            finally
+            {
+                window.Close();
+            }
+
+            Shutdown(0);
+        }
+        catch (Exception error)
+        {
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "S100Viewer-Global-bench-stage52-error.txt"), error.ToString());
+            Shutdown(1);
+        }
+    }
+
+    private async Task RunSmokeStage52Async(string[] args)
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        try
+        {
+            if (args.Length is < 2 or > 3)
+                throw new ArgumentException("--smoke-stage52 <settings> [captureDir]");
+
+            GlobalSettings settings = GlobalSettings.Read(args[1]);
+            string? captureDir = args.Length == 3 ? args[2] : null;
+            if (captureDir is not null)
+                Directory.CreateDirectory(captureDir);
+
+            var log = new List<string>();
+            var proc = System.Diagnostics.Process.GetCurrentProcess();
+            var window = new MainWindow(settings, autoLoadChart: false)
+            {
+                Width = 1200,
+                Height = 760,
+                Left = 40,
+                Top = 40,
+                WindowStartupLocation = WindowStartupLocation.Manual
+            };
+
+            try
+            {
+                window.Show();
+                await WaitNextRenderedFrameAsync();
+                double vw = window.GlobeSurface.ActualWidth > 1 ? window.GlobeSurface.ActualWidth : 1200.0;
+                double vh = window.GlobeSurface.ActualHeight > 1 ? window.GlobeSurface.ActualHeight : 760.0;
+
+                // 1. Scale parity table at DisplayMode=0 (matching S100Viewer default) across Busan, West Coast, Busan Buoy
+                await window.SetDisplayModeAsync(0);
+                var scaleTargets = new (string Name, double Lon, double Lat, double[] Scales)[]
+                {
+                    ("busan", 129.08, 35.05, new[] { 500000.0, 175000.0, 50000.0, 10000.0, 2500.0, 100.0 }),
+                    ("westcoast", 125.872, 35.303, new[] { 500000.0, 175000.0, 50000.0, 10000.0, 2500.0, 100.0 }),
+                    ("busan_buoy", 128.90000, 34.76667, new[] { 50000.0, 10000.0, 2500.0, 500.0, 100.0 }),
+                };
+
+                foreach (var (name, lon, lat, scales) in scaleTargets)
+                {
+                    bool firstAtLoc = true;
+                    foreach (double sc in scales)
+                    {
+                        window.Globe.FocusOnScale(lon, lat, sc, vw, vh, 0.0);
+                        window.UpdateCameraStatus();
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: firstAtLoc, renderPortrayalPatch: true))
+                            throw new InvalidOperationException($"{name} 1:{sc} 로드 실패: {window.CurrentSdkStatus}");
+                        await WaitNextRenderedFrameAsync();
+                        sw.Stop();
+                        firstAtLoc = false;
+
+                        RenderPatchData p = window.LastRenderPatch!;
+                        var (mppX, sx, mppY, sy) = window.Globe.ComputeCenterHorizontalAndVerticalScale(vw, vh);
+                        window.Globe.TryComputeVisibleBounds(vw, vh, out VisibleSurfaceBounds vis);
+                        double lonSpan = vis.EastLongitudeDegrees - vis.WestLongitudeDegrees;
+                        double latSpan = vis.NorthLatitudeDegrees - vis.SouthLatitudeDegrees;
+                        log.Add($"ScaleCheck[{name}] req=1:{sc:F0} screenX=1:{sx:F1}({mppX:F4}m/DIP) screenY=1:{sy:F1}({mppY:F4}m/DIP) " +
+                                $"sdk=1:{p.EffectiveDisplayScale:F1}({p.GroundMetersPerPixel:F4}m/texel) fb={p.FallbackCount} span=({lonSpan:F5}x{latSpan:F5}) ms={sw.Elapsed.TotalMilliseconds:F1}");
+
+                        if (captureDir is not null &&
+                            ((name == "busan" && sc is 175000.0 or 50000.0 or 10000.0) ||
+                             (name == "westcoast" && sc is 175000.0 or 50000.0) ||
+                             (name == "busan_buoy" && sc is 500.0 or 100.0)))
+                        {
+                            var bmp = window.RenderFullWindowBitmap((int)window.Width, (int)window.Height);
+                            SavePng(bmp, Path.Combine(captureDir, $"global_{name}_m0_1to{sc:F0}.png"));
+                        }
+                    }
+                }
+
+                // 2. DisplayMode=1 (StandardDisplay) & DisplayMode=2 (OtherInformation) Busan 1:175,000 + Buoy 1:100
+                foreach (uint dm in new[] { 1u, 2u })
+                {
+                    await window.SetDisplayModeAsync(dm);
+                    window.Globe.FocusOnScale(129.08, 35.05, 175000.0, vw, vh, 0.0);
+                    window.UpdateCameraStatus();
+                    if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                        throw new InvalidOperationException($"Busan mode={dm} 실패");
+                    await WaitNextRenderedFrameAsync();
+                    if (captureDir is not null)
+                    {
+                        SavePng(window.RenderFullWindowBitmap((int)window.Width, (int)window.Height),
+                            Path.Combine(captureDir, $"global_busan_mode{dm}_1to175000.png"));
+                    }
+                }
+
+                // Buoy at 1:100 in mode 1 (buoys visible!)
+                await window.SetDisplayModeAsync(1u);
+                window.Globe.FocusOnScale(128.90000, 34.76667, 100.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException("Buoy 1:100 mode1 실패");
+                await WaitNextRenderedFrameAsync();
+                RenderPatchData buoyP = window.LastRenderPatch!;
+                var (bMppX, bSx, _, _) = window.Globe.ComputeCenterHorizontalAndVerticalScale(vw, vh);
+                log.Add($"BuoyMaxZoom(mode=1): screen=1:{bSx:F1}({bMppX:F4}m/DIP) sdk=1:{buoyP.EffectiveDisplayScale:F1}({buoyP.GroundMetersPerPixel:F4}m/texel) fb={buoyP.FallbackCount}");
+                if (captureDir is not null)
+                    SavePng(window.RenderFullWindowBitmap((int)window.Width, (int)window.Height), Path.Combine(captureDir, "global_busan_buoy_m1_1to100.png"));
+
+                // 3. Real-window Pan 30x frame timing (NO bitmap capture in loop!)
+                window.Globe.FocusOnScale(129.08, 35.05, 175000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+
+                var panFrameTimes = new List<double>();
+                for (int i = 0; i < 30; i++)
+                {
+                    var swFrame = System.Diagnostics.Stopwatch.StartNew();
+                    window.Globe.Orbit((i % 2 == 0) ? 4 : -4, 0);
+                    window.UpdateCameraStatus();
+                    await WaitNextRenderedFrameAsync();
+                    swFrame.Stop();
+                    panFrameTimes.Add(swFrame.Elapsed.TotalMilliseconds);
+                }
+                panFrameTimes.Sort();
+                double panAvg = panFrameTimes.Average();
+                double panP95 = panFrameTimes[(int)(panFrameTimes.Count * 0.95) - 1];
+                var swPanSharp = System.Diagnostics.Stopwatch.StartNew();
+                bool panHit = await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh);
+                swPanSharp.Stop();
+                log.Add($"RealFramePan(30x): avgMs={panAvg:F2} p95Ms={panP95:F2} sharpHit={panHit} sharpCompleteMs={swPanSharp.Elapsed.TotalMilliseconds:F2}");
+
+                // 4. Real-window Zoom frame timing + sharp chart completion
+                var cursor = new Point(vw * 0.4, vh * 0.4);
+                var swZoomFrame = System.Diagnostics.Stopwatch.StartNew();
+                window.Globe.ZoomAt(120, cursor, vw, vh);
+                window.UpdateCameraStatus();
+                await WaitNextRenderedFrameAsync();
+                swZoomFrame.Stop();
+                var swZoomSharp = System.Diagnostics.Stopwatch.StartNew();
+                bool zoomOk = await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+                swZoomSharp.Stop();
+                log.Add($"RealFrameZoom: frameMs={swZoomFrame.Elapsed.TotalMilliseconds:F2} sharpOk={zoomOk} sharpCompleteMs={swZoomSharp.Elapsed.TotalMilliseconds:F1}");
+
+                // 5. 45/60 deg tilt + click buoy & sounding
+                foreach (double tilt in new[] { 45.0, 60.0 })
+                {
+                    window.Globe.FocusOnScale(129.08, 35.05, 50000.0, vw, vh, tilt);
+                    window.UpdateCameraStatus();
+                    if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true))
+                        throw new InvalidOperationException($"Tilt {tilt} 실패");
+                    await WaitNextRenderedFrameAsync();
+                    var (tmX, tsX, tmY, tsY) = window.Globe.ComputeCenterHorizontalAndVerticalScale(vw, vh);
+                    log.Add($"Tilt({tilt:F0}): centerX=1:{tsX:F0}({tmX:F2}m/DIP) centerY=1:{tsY:F0}({tmY:F2}m/DIP) sdk=1:{window.LastRenderPatch!.EffectiveDisplayScale:F0}");
+                }
+
+                // Buoy click & sounding check at 128.90000, 34.76667
+                window.Globe.FocusOnScale(128.90000, 34.76667, 25000.0, vw, vh, 45.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+                if (window.Globe.TryProjectGeoToViewportDip(128.90000, 34.76667, EncLayerBuilder.BuoyPickRadius, vw, vh, out Point bDip))
+                {
+                    await window.InspectAtViewportDipAsync(bDip, vw, vh);
+                    log.Add($"BuoyClickCheck: buoy={(window.SelectedBuoy is not null)} sounding={(window.LastSounding is not null)} summary=[{window.CurrentInspectionStatus}]");
+                }
+
+                proc.Refresh();
+                log.Add($"FinalPeakMB={proc.PeakWorkingSet64 / (1024.0 * 1024.0):F1}");
+
+                if (captureDir is not null)
+                    File.WriteAllLines(Path.Combine(captureDir, "stage52-smoke-report.txt"), log);
+            }
+            finally
+            {
+                window.Close();
+            }
+
+            Shutdown(0);
+        }
+        catch (Exception error)
+        {
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "S100Viewer-Global-smoke-stage52-error.txt"), error.ToString());
+            Shutdown(1);
+        }
+    }
+
+    private async Task RunSmokeStage53Async(string[] args)
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        try
+        {
+            if (args.Length is < 2 or > 3)
+                throw new ArgumentException("--smoke-stage53 <settings> [captureDir]");
+
+            GlobalSettings settings = GlobalSettings.Read(args[1]);
+            string? captureDir = args.Length == 3 ? args[2] : null;
+            if (captureDir is not null)
+                Directory.CreateDirectory(captureDir);
+
+            var log = new List<string>();
+            var window = new MainWindow(settings, autoLoadChart: false)
+            {
+                Width = 1206,
+                Height = 813,
+                Left = 40,
+                Top = 40,
+                WindowStartupLocation = WindowStartupLocation.Manual
+            };
+
+            try
+            {
+                window.Show();
+                await WaitNextRenderedFrameAsync();
+                double vw = window.GlobeSurface.ActualWidth > 1 ? window.GlobeSurface.ActualWidth : 1190.0;
+                double vh = window.GlobeSurface.ActualHeight > 1 ? window.GlobeSurface.ActualHeight : 730.0;
+                log.Add($"Window={window.Width}x{window.Height} Viewport={vw:F1}x{vh:F1}");
+
+                // Path A: Direct entry at 128.0657E, 34.8811N, 1:930,000, tilt 0
+                window.Globe.FocusOnScale(128.0657, 34.8811, 930000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"Direct 930k failed: {window.CurrentSdkStatus}");
+                await WaitNextRenderedFrameAsync();
+
+                DumpStage53State(window, "Direct_930k", vw, vh, log, captureDir);
+
+                // Path B: Start at Busan 1:175,000, then pan/zoom to 128.0657E, 34.8811N, 1:930,000 (normal refresh, forceReload=false)
+                window.Globe.FocusOnScale(129.08, 35.05, 175000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+
+                window.Globe.FocusOnScale(128.0657, 34.8811, 930000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+
+                DumpStage53State(window, "BusanTo930k_Normal", vw, vh, log, captureDir);
+
+                // Path C: West (126.8E, 34.88N, 1:930k) -> East Pan to (128.0657E, 34.8811N, 1:930k) (normal refresh)
+                window.Globe.FocusOnScale(126.80, 34.88, 930000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+
+                window.Globe.FocusOnScale(128.0657, 34.8811, 930000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+
+                DumpStage53State(window, "WestTo930k_Normal", vw, vh, log, captureDir);
+
+                // Path D: 45 deg tilt at 128.0657E, 34.8811N, 1:930k
+                window.Globe.FocusOnScale(128.0657, 34.8811, 930000.0, vw, vh, 45.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+                DumpStage53State(window, "Tilt45_930k", vw, vh, log, captureDir);
+
+                if (captureDir is not null)
+                    File.WriteAllLines(Path.Combine(captureDir, "stage53-smoke-report.txt"), log);
+            }
+            finally
+            {
+                window.Close();
+            }
+
+            Shutdown(0);
+        }
+        catch (Exception error)
+        {
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "S100Viewer-Global-smoke-stage53-error.txt"), error.ToString());
+            Shutdown(1);
+        }
+    }
+
+    private async Task RunSmokeStage54Async(string[] args)
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        try
+        {
+            if (args.Length is < 2 or > 3)
+                throw new ArgumentException("--smoke-stage54 <settings> [captureDir]");
+
+            GlobalSettings settings = GlobalSettings.Read(args[1]);
+            string? captureDir = args.Length == 3 ? args[2] : null;
+            if (captureDir is not null)
+                Directory.CreateDirectory(captureDir);
+
+            var log = new List<string>();
+            var window = new MainWindow(settings, autoLoadChart: false)
+            {
+                Width = 1206,
+                Height = 813,
+                Left = 40,
+                Top = 40,
+                WindowStartupLocation = WindowStartupLocation.Manual
+            };
+
+            try
+            {
+                window.Show();
+                await WaitNextRenderedFrameAsync();
+                double vw = window.GlobeSurface.ActualWidth > 1 ? window.GlobeSurface.ActualWidth : 1190.0;
+                double vh = window.GlobeSurface.ActualHeight > 1 ? window.GlobeSurface.ActualHeight : 701.0;
+                log.Add($"Window={window.Width}x{window.Height} Viewport={vw:F1}x{vh:F1}");
+
+                // 1. Direct entry at 128.0397E, 34.9258N, 1:7,190,000
+                window.Globe.FocusOnScale(128.0397, 34.9258, 7190000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"Direct 7190k failed: {window.CurrentSdkStatus}");
+                await WaitNextRenderedFrameAsync();
+                DumpStage53State(window, "Direct_7190k", vw, vh, log, captureDir);
+                if (!window.CurrentScene!.Cells.Any(c => c.DatasetId.Contains("101KR001G0000", StringComparison.Ordinal)))
+                    throw new InvalidOperationException("Direct_7190k missing 101KR001G0000");
+
+                // 2. Busan 1:175,000 -> Zoom out to 1:7,190,000
+                window.Globe.FocusOnScale(129.08, 35.05, 175000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+
+                window.Globe.FocusOnScale(128.0397, 34.9258, 7190000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+                DumpStage53State(window, "BusanZoomOut_7190k", vw, vh, log, captureDir);
+                if (!window.CurrentScene!.Cells.Any(c => c.DatasetId.Contains("101KR001G0000", StringComparison.Ordinal)))
+                    throw new InvalidOperationException("BusanZoomOut_7190k missing 101KR001G0000");
+
+                // 3. 5.3 coord 1:930,000 -> Zoom out to 1:7,190,000
+                window.Globe.FocusOnScale(128.0657, 34.8811, 930000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+
+                window.Globe.FocusOnScale(128.0397, 34.9258, 7190000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+                DumpStage53State(window, "From930kZoomOut_7190k", vw, vh, log, captureDir);
+
+                // 4. West (124.0E) -> East (128.0397E) pan at 1:7,190,000
+                window.Globe.FocusOnScale(124.0, 34.9258, 7190000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+
+                window.Globe.FocusOnScale(128.0397, 34.9258, 7190000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+                DumpStage53State(window, "WestPan_7190k", vw, vh, log, captureDir);
+                if (!window.CurrentScene!.Cells.Any(c => c.DatasetId.Contains("101KR001G0000", StringComparison.Ordinal)))
+                    throw new InvalidOperationException("WestPan_7190k missing 101KR001G0000");
+
+                // 5. 45 deg tilt at 1:3,500,000 (광역 기울임에서 개요 임계 이내 확인)
+                window.Globe.FocusOnScale(128.0397, 34.9258, 3500000.0, vw, vh, 45.0);
+                window.UpdateCameraStatus();
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true);
+                await WaitNextRenderedFrameAsync();
+                DumpStage53State(window, "Tilt45_3500k", vw, vh, log, captureDir);
+
+                if (captureDir is not null)
+                    File.WriteAllLines(Path.Combine(captureDir, "stage54-smoke-report.txt"), log);
+            }
+            finally
+            {
+                window.Close();
+            }
+
+            Shutdown(0);
+        }
+        catch (Exception error)
+        {
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "S100Viewer-Global-smoke-stage54-error.txt"), error.ToString());
+            Shutdown(1);
+        }
+    }
+
+    private async Task RunSmokeStage55Async(string[] args)
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        try
+        {
+            if (args.Length is < 2 or > 3)
+                throw new ArgumentException("--smoke-stage55 <settings> [captureDir]");
+
+            GlobalSettings settings = GlobalSettings.Read(args[1]);
+            string? captureDir = args.Length == 3 ? args[2] : null;
+            if (captureDir is not null)
+                Directory.CreateDirectory(captureDir);
+
+            var log = new List<string>();
+            var window = new MainWindow(settings, autoLoadChart: false)
+            {
+                Width = 1206,
+                Height = 813,
+                Left = 40,
+                Top = 40,
+                WindowStartupLocation = WindowStartupLocation.Manual
+            };
+
+            try
+            {
+                window.Show();
+                await WaitNextRenderedFrameAsync();
+                double vw = window.GlobeSurface.ActualWidth > 1 ? window.GlobeSurface.ActualWidth : 1190.0;
+                double vh = window.GlobeSurface.ActualHeight > 1 ? window.GlobeSurface.ActualHeight : 701.0;
+
+                // 1. Wide 1:7,190,000 across DisplayMode 0, 1, 2 (must switch raster without full Exchange reload!)
+                window.Globe.FocusOnScale(128.0397, 34.9258, 7190000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"Wide 7190k load failed: {window.CurrentSdkStatus}");
+                await WaitNextRenderedFrameAsync();
+
+                foreach (uint mode in new[] { 0u, 1u, 2u })
+                {
+                    var swMode = System.Diagnostics.Stopwatch.StartNew();
+                    await window.SetDisplayModeAsync(mode);
+                    await WaitNextRenderedFrameAsync();
+                    swMode.Stop();
+
+                    if (window.CurrentDisplayMode != mode)
+                        throw new InvalidOperationException($"DisplayMode={mode} 반영 실패: actual={window.CurrentDisplayMode} ({window.LastLoadTelemetrySummary})");
+                    bool menuOk = (mode == 0 && window.DisplayModeBaseItem.IsChecked && !window.DisplayModeStandardItem.IsChecked && !window.DisplayModeOtherItem.IsChecked) ||
+                                  (mode == 1 && !window.DisplayModeBaseItem.IsChecked && window.DisplayModeStandardItem.IsChecked && !window.DisplayModeOtherItem.IsChecked) ||
+                                  (mode == 2 && !window.DisplayModeBaseItem.IsChecked && !window.DisplayModeStandardItem.IsChecked && window.DisplayModeOtherItem.IsChecked);
+                    if (!menuOk)
+                        throw new InvalidOperationException($"DisplayMode={mode} 메뉴 체크 상태 불일치");
+
+                    RenderPatchData p = window.LastRenderPatch!;
+                    log.Add($"Wide7190k[mode={mode}]: switchToFrameMs={swMode.Elapsed.TotalMilliseconds:F1} sdkRenderMs={p.RenderMilliseconds:F1} " +
+                            $"cells={window.CurrentScene!.Cells.Count} hasG={window.CurrentScene.Cells.Any(c => c.DatasetId.Contains("101KR001G0000", StringComparison.Ordinal))} " +
+                            $"sdkScale=1:{p.EffectiveDisplayScale:F0}");
+                    if (captureDir is not null)
+                        SavePng(window.RenderFullWindowBitmap((int)window.Width, (int)window.Height), Path.Combine(captureDir, $"global_wide_mode{mode}_7190k.png"));
+                }
+
+                // 2. Busan 1:175,000 -> Zoom IN to Busan Harbor 1:5,000 (forceReload=false) -> Level 6 (101KR006*) must auto-load!
+                await window.SetDisplayModeAsync(1u);
+                window.Globe.FocusOnScale(129.045, 35.100, 175000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"Busan 175k load failed: {window.CurrentSdkStatus} | {window.LastLoadTelemetrySummary}");
+                await WaitNextRenderedFrameAsync();
+                var busan175Cells = window.CurrentScene!.Cells.Select(c => c.DatasetId.Split(':').Last()).ToList();
+                log.Add($"Busan175k: cells=[{string.Join(", ", busan175Cells)}]");
+
+                window.Globe.FocusOnScale(129.045, 35.100, 5000.0, vw, vh, 0.0);
+                window.UpdateCameraStatus();
+                var swL6 = System.Diagnostics.Stopwatch.StartNew();
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: false, renderPortrayalPatch: true))
+                    throw new InvalidOperationException($"Busan Harbor 1:5,000 zoom-in failed: {window.CurrentSdkStatus} | {window.LastLoadTelemetrySummary}");
+                await WaitNextRenderedFrameAsync();
+                swL6.Stop();
+                var l6Cells = window.CurrentScene!.Cells.Select(c => c.DatasetId.Split(':').Last()).ToList();
+                bool hasLevel6 = l6Cells.Any(c => c.StartsWith("101KR006", StringComparison.Ordinal));
+                if (!hasLevel6)
+                    throw new InvalidOperationException($"레벨 6(101KR006*) 자동 로드 실패: [{string.Join(", ", l6Cells)}]");
+                RenderPatchData l6Patch = window.LastRenderPatch!;
+                log.Add($"BusanHarbor_ZoomIn_5k: ms={swL6.Elapsed.TotalMilliseconds:F1} hasLevel6={hasLevel6} sdkScale=1:{l6Patch.EffectiveDisplayScale:F0} " +
+                        $"patch={l6Patch.Width}x{l6Patch.Height} cells=[{string.Join(", ", l6Cells)}]");
+                if (captureDir is not null)
+                    SavePng(window.RenderFullWindowBitmap((int)window.Width, (int)window.Height), Path.Combine(captureDir, "global_busan_harbor_L6_1to5000.png"));
+
+                if (captureDir is not null)
+                    File.WriteAllLines(Path.Combine(captureDir, "stage55-smoke-report.txt"), log);
+            }
+            finally
+            {
+                window.Close();
+            }
+
+            Shutdown(0);
+        }
+        catch (Exception error)
+        {
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "S100Viewer-Global-smoke-stage55-error.txt"), error.ToString());
+            Shutdown(1);
+        }
+    }
+
+    private static void DumpStage53State(
+        MainWindow window,
+        string tag,
+        double vw,
+        double vh,
+        List<string> log,
+        string? captureDir)
+    {
+        RenderPatchData patch = window.LastRenderPatch!;
+        S101ChartScene scene = window.CurrentScene!;
+        var covs = scene.Objects
+            .Where(o => o.GeometryStatus == S101GeometryStatus.Resolved &&
+                        string.Equals(o.FeatureCode, "DataCoverage", StringComparison.Ordinal))
+            .ToList();
+
+        window.Globe.TryComputeVisibleBounds(vw, vh, out VisibleSurfaceBounds vis);
+        log.Add($"[{tag}] vis=({vis.WestLongitudeDegrees:F4},{vis.SouthLatitudeDegrees:F4},{vis.EastLongitudeDegrees:F4},{vis.NorthLatitudeDegrees:F4}) " +
+                $"eff=({patch.EffectiveBounds.WestLongitudeDegrees:F4},{patch.EffectiveBounds.SouthLatitudeDegrees:F4},{patch.EffectiveBounds.EastLongitudeDegrees:F4},{patch.EffectiveBounds.NorthLatitudeDegrees:F4}) " +
+                $"sdkScale=1:{patch.EffectiveDisplayScale:F0} cells={scene.Cells.Count} covPolys={covs.Count}");
+        log.Add($"[{tag}] status={window.CurrentSdkStatus}");
+        log.Add($"[{tag}] telemetry={window.LastLoadTelemetrySummary}");
+        log.Add($"[{tag}] committedCells=[{string.Join(", ", scene.Cells.Select(c => c.DatasetId.Split(':').Last()))}]");
+        log.Add($"[{tag}] covCells=[{string.Join(", ", covs.Select(c => $"{c.DatasetId.Split(':').Last()}#{c.SourceFeatureId}(pts={c.Parts.Sum(p => p.Coordinates.Count)})"))}]");
+
+        // Sample alpha at left (x=0.25) and right (x=0.75, 0.85) on planar masked bitmap and pre-mask BGRA
+        if (window.LastPlanarBitmap is BitmapSource maskedBmp)
+        {
+            int stride = maskedBmp.PixelWidth * 4;
+            byte[] maskedPx = new byte[maskedBmp.PixelHeight * stride];
+            maskedBmp.CopyPixels(maskedPx, stride, 0);
+
+            foreach (double fx in new[] { 0.25, 0.50, 0.75, 0.85 })
+            {
+                int px = Math.Clamp((int)(patch.Width * fx), 0, patch.Width - 1);
+                int py = patch.Height / 2;
+                int off = (py * patch.Width + px) * 4;
+                byte preB = patch.BgraPixels[off], preG = patch.BgraPixels[off + 1], preR = patch.BgraPixels[off + 2], preA = patch.BgraPixels[off + 3];
+                byte mB = maskedPx[off], mG = maskedPx[off + 1], mR = maskedPx[off + 2], mA = maskedPx[off + 3];
+                log.Add($"[{tag}] sample(x={fx:F2}): pre=({preR},{preG},{preB},a={preA}) masked=({mR},{mG},{mB},a={mA})");
+            }
+
+            if (captureDir is not null)
+            {
+                var preBmp = BitmapSource.Create(patch.Width, patch.Height, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, patch.BgraPixels, patch.Width * 4);
+                preBmp.Freeze();
+                SavePng(preBmp, Path.Combine(captureDir, $"{tag}_1_preMask.png"));
+                SavePng(maskedBmp, Path.Combine(captureDir, $"{tag}_2_masked.png"));
+                SavePng(window.RenderFullWindowBitmap((int)window.Width, (int)window.Height), Path.Combine(captureDir, $"{tag}_3_final.png"));
+            }
         }
     }
 }
