@@ -1,0 +1,41 @@
+# 빌드 및 IDE 산출물
+.vs/
+.idea/
+**/bin/
+**/obj/
+publish/
+*.user
+*.userosscache
+*.suo
+*.sln.docstates
+
+# 네이티브 런타임 및 로컬 실행 설정
+runtime/
+S100Viewer-Global.settings
+**/S100Viewer-Global.settings
+
+# 해도 자료, Permit, 인증서 및 키 (저장소 포함 금지)
+data/
+*.000
+*.001
+*.002
+*.003
+*.permit
+PERMIT.XML
+*.pem
+*.crt
+*.cer
+*.key
+
+# 설계서, 작업지시서, 검증 보고서 및 캡처
+docs/
+
+# 스모크 테스트·실행 로그 및 임시 파일
+S100Viewer-Global-smoke*.txt
+S100Viewer-Global-bench-error.txt
+*.log
+*.tmp
+
+# OS 임시 파일
+Thumbs.db
+.DS_Store
