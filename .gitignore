@@ -27,8 +27,16 @@ PERMIT.XML
 *.cer
 *.key
 
-# 설계서, 작업지시서, 검증 보고서 및 캡처
+# 설계서, 작업지시서, 검증 보고서, 테스트 캡처 및 임시 작업물
 docs/
+scratch/
+
+# AI 에이전트 지침 및 로컬 스킬 설정
+AGENTS.md
+.agents/
+.gemini/
+.claude/
+.cursor/
 
 # 스모크 테스트·실행 로그 및 임시 파일
 S100Viewer-Global-smoke*.txt

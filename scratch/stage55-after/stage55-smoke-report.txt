@@ -1,5 +1,0 @@
-Wide7190k[mode=0]: switchToFrameMs=121.2 sdkRenderMs=108.4 cells=12 hasG=True sdkScale=1:7190001
-Wide7190k[mode=1]: switchToFrameMs=687.1 sdkRenderMs=676.1 cells=12 hasG=True sdkScale=1:7094611
-Wide7190k[mode=2]: switchToFrameMs=402.7 sdkRenderMs=393.0 cells=12 hasG=True sdkScale=1:7094611
-Busan175k: cells=[101KR001G0000, 101KR002G3000, 101KR003G3A00, 101KR003G3E00, 101KR003G3B00, 101KR003G3F00]
-BusanHarbor_ZoomIn_5k: ms=813.7 hasLevel6=True sdkScale=1:5000 patch=1476x869 cells=[101KR00659C81, 101KR00659C82, 101KR00659C72, 101KR00659C71]
