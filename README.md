@@ -1,51 +1,51 @@
 # 🌍 S100Viewer Global
 
 > **3D Globe & Curved S-101 Electronic Navigational Chart Viewer**  
-> **NEXORA 공개 C ABI**와 **WPF 3D 지구본**을 결합해, 오프라인 환경에서 보호 S-101 해도를 지구본 곡면 위에 실시간 투영·조회하는 Windows x64 데스크톱 애플리케이션
+> An offline Windows x64 desktop application combining **WPF 3D** and the **NEXORA Public C ABI** to project and query protected IHO S-101 charts directly onto a curved 3D globe.
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0F4C81.svg)](#빌드-및-실행)
-[![Framework](https://img.shields.io/badge/Framework-.NET%208%20%7C%20C%23%20WPF%203D-1E56A0.svg)](#프로젝트-구조)
-[![Engine](https://img.shields.io/badge/Engine-NEXORA%20Public%20C%20ABI-2563EB.svg)](#아키텍처-및-nexora-연동)
-[![Standard](https://img.shields.io/badge/IHO%20Standard-S--101%20%7C%20S--100%20Part%2015-0D9488.svg)](#주요-기능)
-[![Offline](https://img.shields.io/badge/Mode-100%25%20Offline%20Ready-334155.svg)](#지구본-위성-영상)
-
----
-
-## 📌 목차
-1. [개요](#-개요)
-2. [아키텍처 및 NEXORA 연동](#-아키텍처-및-nexora-연동)
-3. [주요 기능](#-주요-기능)
-4. [UI 및 조작 가이드](#-ui-및-조작-가이드)
-5. [실행 설정 (`S100Viewer-Global.settings`)](#-실행-설정-s100viewer-globalsettings)
-6. [프로젝트 구조](#-프로젝트-구조)
-7. [빌드 및 실행](#-빌드-및-실행)
-8. [검증 명령](#-검증-명령)
-9. [지구본 위성 영상](#-지구본-위성-영상)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0F4C81.svg)](#build-and-run)
+[![Framework](https://img.shields.io/badge/Framework-.NET%208%20%7C%20C%23%20WPF%203D-1E56A0.svg)](#project-structure)
+[![Engine](https://img.shields.io/badge/Engine-NEXORA%20Public%20C%20ABI-2563EB.svg)](#architecture-and-nexora-integration)
+[![Standard](https://img.shields.io/badge/IHO%20Standard-S--101%20%7C%20S--100%20Part%2015-0D9488.svg)](#key-features)
+[![Offline](https://img.shields.io/badge/Mode-100%25%20Offline%20Ready-334155.svg)](#satellite-imagery)
 
 ---
 
-## 📖 개요
+## 📌 Table of Contents
+1. [Overview](#-overview)
+2. [Architecture and NEXORA Integration](#-architecture-and-nexora-integration)
+3. [Key Features](#-key-features)
+4. [UI & Controls](#-ui--controls)
+5. [Configuration (`S100Viewer-Global.settings`)](#-configuration-s100viewer-globalsettings)
+6. [Project Structure](#-project-structure)
+7. [Build and Run](#-build-and-run)
+8. [Verification Commands](#-verification-commands)
+9. [Satellite Imagery](#-satellite-imagery)
 
-**S100Viewer Global**은 국제수로기구(IHO) **S-100 / S-101** 전자해도(ENC)를 2D 평면 뷰에 머무르지 않고, **실제 3D 지구본 곡면 위에 정확히 정합**하여 표시하는 오프라인 3D 해양 공간정보 뷰어입니다.
+---
 
-- **전용 3D 지구본 뷰포트**: 딥 스페이스 배경과 고해상도 NASA Blue Marble 위성 텍스처(`5,400×2,700` 즉시 부팅 → 백그라운드 `21,600×10,800` 업그레이드) 위에 지리 좌표를 유지한 채 회전·기울이기(`0°~65°`)·커서 앵커 줌을 지원합니다.
-- **S-101 PC/Lua 곡면 투영**: `NEXORA.dll`이 렌더링한 공식 S-101 심벌·면·선·수심 표기를 `DataCoverage` 알파 마스크와 `nxScreenToGeo` 역투영 격자로 지구본 곡면에 오차 없이 입힙니다.
-- **Part 15 보호 해도 완전 지원**: 신뢰 루트(`CRT`), Permit 및 서명 검증, 호환 OEM 모듈 연산 등록을 거쳐 다중 셀 Exchange Set과 업데이트(`.001`~)를 자동 로드합니다.
+## 📖 Overview
+
+**S100Viewer Global** brings International Hydrographic Organization (**IHO S-100 / S-101**) Electronic Navigational Charts (ENCs) onto a true **3D curved globe**, rather than limiting chart portrayal to a flat 2D viewport.
+
+- **Dedicated 3D Globe Viewport**: Renders a deep-space starfield backdrop and local NASA Blue Marble satellite imagery (`5,400×2,700` instant boot → parallel background upgrade to `21,600×10,800`) with smooth orbit, tilt (`0°–65°`), and cursor-anchored zoom.
+- **Curved S-101 PC/Lua Portrayal**: Maps official S-101 symbols, areas, lines, and soundings rendered by `NEXORA.dll` onto the 3D globe surface using `DataCoverage` alpha masking and an `nxScreenToGeo` inverse-projection mesh.
+- **Full S-100 Part 15 Protection Support**: Validates IHO trust roots (`CRT`), `PERMIT.XML` / `PERMIT.SIGN`, and compatible OEM modules to automatically load protected multi-cell Exchange Sets and updates (`.001+`).
 
 ![S100Viewer Global Main Screen](assets/main_screen.jpg)
 
 ---
 
-## ⚡ 아키텍처 및 NEXORA 연동
+## ⚡ Architecture and NEXORA Integration
 
 ```mermaid
 flowchart TD
-    UI["WPF 3D UI · MainWindow (WindowChrome · White/Ocean-Blue)"] --> Globe["GlobeScene (3D 지구본 · 카메라 · 커서 앵커 줌)"]
-    UI --> Curved["CurvedChartBuilder (Parallel.For DataCoverage 마스킹 · 곡면 메시)"]
-    UI --> Query["EncLayerBuilder (부표 픽셀 히트 · 측심점 오버레이)"]
+    UI["WPF 3D UI · MainWindow (WindowChrome · White/Ocean-Blue)"] --> Globe["GlobeScene (3D Globe · Camera · Cursor-Anchored Zoom)"]
+    UI --> Curved["CurvedChartBuilder (Parallel.For DataCoverage Masking · Curved Mesh)"]
+    UI --> Query["EncLayerBuilder (Buoy Pixel Hit · Sounding Overlay)"]
 
-    UI --> Session["NexoraChartSession (전용 STA 백그라운드 스레드)"]
-    Session --> ABI["NEXORA.dll 공개 C ABI (P/Invoke)"]
+    UI --> Session["NexoraChartSession (Dedicated STA Background Thread)"]
+    Session --> ABI["NEXORA.dll Public C ABI (P/Invoke)"]
 
     subgraph NEXORA_Core["NEXORA Runtime (win-x64)"]
         ABI --> Part15["IHO S-100 Part 15 (Trust Root · Permit · OEM)"]
@@ -54,107 +54,107 @@ flowchart TD
     end
 ```
 
-### 핵심 설계 포인트
-- **전용 STA 스레드 격리 (`NexoraChartSession`)**: `NEXORA.dll` 초기화·셀 선택·Part 15 인증·렌더링·객체 조회를 전용 STA 스레드에서 직렬화해 UI 스레드 멈춤 없이 비동기 응답을 유지합니다.
-- **DPI·해상도 자동 보정 (`ComputePatchRenderSpec`)**: 현재 모니터 DPI(`VisualTreeHelper.GetDpi`)를 반영해 물리 픽셀 기준 1:1 텍셀 밀도와 사방 12% 여백을 확보하며, 울트라와이드·4K 전체 화면 및 창 크기 전환 시에도 패치 해상도와 `targetDisplayScale`을 역보정해 가장자리 끊김이나 뭉개짐을 방지합니다.
-- **이중 캐시 구조**:
-  - **NEXORA 디스크 준비 캐시**: `%LOCALAPPDATA%\S100Viewer-Global\NEXORA.PreparedCache`에 셀 준비 결과(`.nxpc`/`.nxpr`/`.nxpd`)를 격리 저장해 재시작 후에도 빠르게 적중합니다.
-  - **커버리지 폴리곤 캐시 (`_verifiedCoverageCache`)**: 동일 해역 재방문 시 기존 `DataCoverage` 폴리곤을 재사용하고, 표시 모드 전환 시에는 전체 Exchange 재로드 없이 래스터 패치만 즉시 갱신합니다.
+### Key Architectural Highlights
+- **Dedicated STA Thread Isolation (`NexoraChartSession`)**: Serializes `NEXORA.dll` initialization, cell selection, Part 15 verification, portrayal rendering, and feature queries on a dedicated STA thread to keep the WPF UI responsive.
+- **Automatic DPI & Resolution Scaling (`ComputePatchRenderSpec`)**: Accounts for monitor DPI (`VisualTreeHelper.GetDpi`) to maintain 1:1 physical texel density with a 12% overscan margin on all sides. On ultrawide/4K fullscreen displays or window state transitions (minimize/restore/maximize), patch dimensions and `targetDisplayScale` are proportionally compensated so charts fill the viewport without edge gaps or blurring.
+- **Dual-Layer Caching**:
+  - **NEXORA Prepared Disk Cache**: Persists prepared cell artifacts (`.nxpc`/`.nxpr`/`.nxpd`) in `%LOCALAPPDATA%\S100Viewer-Global\NEXORA.PreparedCache` for fast warm restarts.
+  - **Verified Coverage Cache (`_verifiedCoverageCache`)**: Reuses `DataCoverage` polygons when revisiting previously loaded sea areas, and switches display modes by re-rendering only the raster patch without a full Exchange reload.
 
 ---
 
-## 🌟 주요 기능
+## 🌟 Key Features
 
-| 영역 | 기능 상세 |
+| Area | Details |
 |---|---|
-| **곡면 S-101 해도** | • `Parallel.For` 기반 `DataCoverage` 알파 마스킹 및 `nxScreenToGeo` 3D 곡면 정합<br>• 축척 대역(`ScaleBand`) 기반 자동 셀 전환 (광역 `1:7,190,000` ~ 항만 상세 `1:5,000` 레벨 6 `101KR006*`)<br>• 유효 ENC 영역은 화면 가장자리까지 연속 표시, 무자료/미허가 해역은 위성 배경 유지 |
-| **표시 모드 즉시 전환** | • **기본 (`DisplayBase`, 0)** · **표준 (`StandardDisplay`, 1)** · **상세/수심 (`OtherInformation`, 2)** 지원<br>• 전체 카탈로그 재로드 없이 래스터 패치만 재렌더 후 확정 (실패 시 이전 모드 자동 복구) |
-| **Part 15 보호 해도** | • `S101_protected=true` 환경에서 IHO 신뢰 루트, `PERMIT.XML`/`PERMIT.SIGN`, OEM DLL 연동<br>• 인증 오류와 무자료 해역을 명확히 구분해 하단 상태바에 안내 |
-| **부표 · 측심점 조회** | • 지도 클릭 시 선택된 부표의 `dataset_id`, `source_feature_id`, 위경도 좌표 표시<br>• `nxFindNearestSounding`으로 반경 `10 km` 내 실제 관측 수심·위치·이격 거리 카드 출력 |
-| **딥 스페이스 & 로딩바** | • 딥 스페이스 방사형 배경 + 별빛 캔버스 + 화이트·오션블루 커스텀 타이틀바<br>• 해도 로드·패치 갱신 중 하단 네비게이션 바에 진행 인디케이터(`ProgressBar`) 표시 |
+| **Curved S-101 Portrayal** | • `Parallel.For` `DataCoverage` alpha masking and `nxScreenToGeo` 3D curved surface alignment<br>• Automatic `ScaleBand`-aware cell switching (from `1:7,190,000` wide-area overview down to `1:5,000` harbor Level 6 `101KR006*` cells)<br>• Valid ENC areas fill seamlessly to viewport edges while unlicensed/no-data waters preserve the satellite backdrop |
+| **Instant Display Mode Switching** | • Supports **DisplayBase (`0`)**, **StandardDisplay (`1`)**, and **OtherInformation (`2`)**<br>• Re-renders only the raster patch without reloading the Exchange Set, committing menu checkmarks on success and reverting cleanly on failure |
+| **Part 15 Security** | • Integrates IHO trust root, `PERMIT.XML`/`PERMIT.SIGN`, and OEM DLL when `S101_protected=true`<br>• Clearly distinguishes authorization/OEM errors from empty-sea regions in the status bar |
+| **Buoy & Sounding Inspection** | • Clicking the chart identifies the selected buoy (`dataset_id`, `source_feature_id`, coordinates)<br>• Queries `nxFindNearestSounding` within a `10 km` radius and displays observed depth, position, and distance |
+| **Deep-Space UI & Loading Indicator** | • Deep-space radial backdrop with procedural starfield and a clean white/ocean-blue custom titlebar (`WindowChrome`)<br>• Bottom navigation bar displays an indeterminate `ProgressBar` while chart loading or raster updates are in progress |
 
 ---
 
-## 🎮 UI 및 조작 가이드
+## 🎮 UI & Controls
 
-| 입력 / 메뉴 | 동작 |
+| Input / Menu | Action |
 |---|---|
-| **좌클릭 드래그** | 3D 지구본 회전 (Orbit) |
-| **우클릭 드래그** / `Shift + 좌드래그` | 시점 기울이기 (`0° ~ 65°`) |
-| **마우스 휠** / 우측 하단 `+` · `−` | 커서 기준 정밀 확대·축소 (Cursor-Anchored Zoom) |
-| **지도 좌클릭** | 클릭 지점의 부표 정보 및 반경 `10 km` 내 관측 측심점 조회 |
-| **우측 하단 나침반 (`▲ N`)** / `Esc` | 정북 기준 정면(`0°`) 복귀 / 정보 카드 및 패널 닫기 |
-| **상단 `해도 ▾`** | 해도 레이어 표시 토글, 자료 설정(모드 전환 · 비보호 `.000` 단일 셀 열기) |
-| **상단 `보기 ▾`** | 정면 복귀, 현재 셀 위치 이동, 표시 모드(`Base`/`Standard`/`Other`), 기울기 조절, 조작 도움말 |
+| **Left-Click Drag** | Orbit the 3D globe |
+| **Right-Click Drag** / `Shift + Left Drag` | Tilt camera pitch (`0° – 65°`) |
+| **Mouse Wheel** / Bottom-Right `+` · `−` | Cursor-anchored zoom in / out |
+| **Left-Click on Chart** | Inspect buoy metadata and nearest observed sounding (`10 km` radius) |
+| **Compass (`▲ N`)** / `Esc` | Reset tilt to `0°` (North-up) / Close active overlay cards and panels |
+| **`해도 ▾` (Chart Menu)** | Toggle chart layer visibility, open Data Settings (switch mode / open unprotected `.000` cell) |
+| **`보기 ▾` (View Menu)** | Reset tilt (`0°`), focus current cell bounds, switch Display Mode (`Base`/`Standard`/`Other`), adjust tilt, open Help |
 
 ---
 
-## ⚙ 실행 설정 (`S100Viewer-Global.settings`)
+## ⚙ Configuration (`S100Viewer-Global.settings`)
 
-최초 실행 시 실행 파일 옆 `S100Viewer-Global.default.settings`에서 `S100Viewer-Global.settings`를 생성합니다. 상대 경로는 설정 파일 위치 기준입니다.
+On first launch, `S100Viewer-Global.settings` is created next to the executable from `S100Viewer-Global.default.settings`. Relative paths are resolved against the settings file directory.
 
-| 섹션 | 키 | 설명 |
+| Section | Key | Description |
 |---|---|---|
-| `[Viewer]` | `view_center_longitude`, `view_center_latitude` | 초기 카메라 중심 경도·위도 |
-| `[Viewer]` | `globe_camera_distance`, `view_display_scale` | 초기 카메라 거리(지구본 반지름 단위) 또는 초기 명목 축척(`1:N`, 96 DPI 기준) |
-| `[Viewer]` | `display_mode` | SDK 표시 모드 (`0`: DisplayBase, `1`: StandardDisplay, `2`: OtherInformation) |
-| `[Viewer]` | `prepared_cache_enabled`, `prepared_cache_maximum_mebibytes`, `prepared_cache_directory` | NEXORA 준비 캐시 활성화, 최대 용량(MiB), 저장 경로 (기본: `%LOCALAPPDATA%\S100Viewer-Global\NEXORA.PreparedCache`) |
-| `[S101]` | `S101_feature_catalogue`, `S101_portrayal_catalogue`, `S101_chart` | S-101 FC·PC XML 및 비보호 단일 셀(`.000`) 경로 |
-| `[S101]` | `S101_data_root`, `S101_update_data_root` | Base 및 Update Exchange Set 루트 또는 `CATALOG.XML` 경로 |
-| `[S101]` | `S101_permit`, `S101_permit_signature`, `part15_trust_root`, `S101_oem_module`, `S101_protected` | Part 15 보호 해도용 Permit·서명·신뢰 루트·OEM DLL 경로 및 보호 플래그 |
+| `[Viewer]` | `view_center_longitude`, `view_center_latitude` | Initial camera center longitude and latitude |
+| `[Viewer]` | `globe_camera_distance`, `view_display_scale` | Initial camera distance (globe radii) or nominal display scale (`1:N` at 96 DPI) |
+| `[Viewer]` | `display_mode` | SDK display mode (`0`: DisplayBase, `1`: StandardDisplay, `2`: OtherInformation) |
+| `[Viewer]` | `prepared_cache_enabled`, `prepared_cache_maximum_mebibytes`, `prepared_cache_directory` | NEXORA prepared cache toggle, max size in MiB, and directory (default: `%LOCALAPPDATA%\S100Viewer-Global\NEXORA.PreparedCache`) |
+| `[S101]` | `S101_feature_catalogue`, `S101_portrayal_catalogue`, `S101_chart` | S-101 FC/PC XML paths and unprotected single-cell `.000` path |
+| `[S101]` | `S101_data_root`, `S101_update_data_root` | Base and Update Exchange Set root or `CATALOG.XML` paths |
+| `[S101]` | `S101_permit`, `S101_permit_signature`, `part15_trust_root`, `S101_oem_module`, `S101_protected` | Part 15 Permit, signature, trust root, OEM DLL path, and protection flag |
 
-> **보안 안내**: Permit, 서명, 제조사 키, 보호 해도 원본(`.000` 등)은 저장소와 로그에 포함하지 않습니다.
+> **Security Note**: Never commit permits, signatures, manufacturer keys, or protected ENC datasets (`.000`, etc.) to the repository or logs.
 
 ---
 
-## 📁 프로젝트 구조
+## 📁 Project Structure
 
 ```text
 S100Viewer-Global/
 ├── assets/
-│   └── main_screen.jpg                     # README 대표 스크린샷
+│   └── main_screen.jpg                     # README showcase screenshot
 ├── src/
-│   ├── S100Viewer.Global.App/              # .NET 8 WPF 3D 지구본 애플리케이션
-│   │   ├── Assets/                         # NASA Blue Marble 위성 텍스처 및 앱 아이콘
-│   │   ├── MainWindow.xaml(.cs)            # 커스텀 타이틀바, 우주 배경, UI/조회/리로드 제어
-│   │   ├── GlobeScene.cs                   # 3D 지구본 메시, 카메라, 좌표 역변환
-│   │   ├── CurvedChartBuilder.cs           # DataCoverage 마스킹 및 곡면 해도 빌더
-│   │   ├── EncLayerBuilder.cs              # 부표 픽셀 히트 및 측심점 오버레이
-│   │   └── GlobalSettings.cs               # INI 스타일 설정 및 기본 캐시 경로 관리
-│   └── S100Viewer.Global.NexoraInterop/    # NEXORA 공개 C ABI P/Invoke 래퍼
-│       ├── NexoraNative.cs                 # C ABI 구조체·델리게이트 선언
-│       ├── NexoraChartSession.cs           # 전용 STA 스레드 기반 SDK 세션 관리
-│       └── S101ChartQueryParser.cs         # SDK JSON 객체·커버리지 파서
+│   ├── S100Viewer.Global.App/              # .NET 8 WPF 3D globe application
+│   │   ├── Assets/                         # NASA Blue Marble textures & app icon
+│   │   ├── MainWindow.xaml(.cs)            # Custom titlebar, starfield, UI/inspection/reload logic
+│   │   ├── GlobeScene.cs                   # 3D sphere mesh, camera, coordinate transforms
+│   │   ├── CurvedChartBuilder.cs           # DataCoverage masking & curved chart mesh builder
+│   │   ├── EncLayerBuilder.cs              # Buoy pixel hit-testing & sounding overlays
+│   │   └── GlobalSettings.cs               # INI-style settings & default cache directory
+│   └── S100Viewer.Global.NexoraInterop/    # NEXORA public C ABI P/Invoke wrapper
+│       ├── NexoraNative.cs                 # Native C ABI structs & delegates
+│       ├── NexoraChartSession.cs           # Dedicated STA-thread SDK session manager
+│       └── S101ChartQueryParser.cs         # SDK JSON feature & DataCoverage parser
 └── S100Viewer-Global.sln
 ```
 
 ---
 
-## 🛠 빌드 및 실행
+## 🛠 Build and Run
 
-빌드 산출물은 표준 `bin/Debug`, `bin/Release` 폴더만 사용합니다.
+Only standard `bin/Debug` and `bin/Release` output folders are used.
 
 ```powershell
-# Release x64 빌드 및 실행
+# Build and run Release x64
 dotnet build .\S100Viewer-Global.sln -c Release -p:Platform=x64
 dotnet run --project .\src\S100Viewer.Global.App -c Release -p:Platform=x64
 ```
 
-- 실행 파일(`src/S100Viewer.Global.App/bin/Release/net8.0-windows/S100Viewer.Global.App.exe`) 옆 `runtime/nexora/win-x64/`에 Release x64 `NEXORA.dll`, `lua51.dll`, `zlib1.dll`이 필요합니다.
-- 운영 PC에는 호환되는 **Visual C++ / MFC x64 런타임**이 설치되어 있어야 합니다.
+- Requires Release x64 `NEXORA.dll`, `lua51.dll`, and `zlib1.dll` in `runtime/nexora/win-x64/` next to `src/S100Viewer.Global.App/bin/Release/net8.0-windows/S100Viewer.Global.App.exe`.
+- Target machines must have a compatible **Visual C++ / MFC x64 Runtime** installed.
 
 ---
 
-## 🧪 검증 명령
+## 🧪 Verification Commands
 
 ```powershell
 $exe = (Resolve-Path -LiteralPath '.\src\S100Viewer.Global.App\bin\Release\net8.0-windows\S100Viewer.Global.App.exe').Path
 $cfg = (Resolve-Path -LiteralPath '.\src\S100Viewer.Global.App\bin\Release\net8.0-windows\S100Viewer-Global.settings').Path
 
-# 1. 보호 한국 해도 통합 스모크 (광역 모드 0/1/2 전환 및 부산항 1:5,000 레벨 6 자동 로드)
+# 1. Protected Korea ENC smoke (wide mode 0/1/2 switching & Busan Harbor 1:5,000 Level 6 auto-load)
 [System.Diagnostics.Process]::Start($exe, "--smoke-stage55 `"$cfg`"").WaitForExit()
 
-# 2. 확대/커버리지/캐시 회귀 스모크 및 성능 벤치마크
+# 2. Zoom/coverage/cache regression smokes & first-frame benchmark
 [System.Diagnostics.Process]::Start($exe, "--smoke-stage51 `"$cfg`"").WaitForExit()
 [System.Diagnostics.Process]::Start($exe, "--smoke-stage52 `"$cfg`"").WaitForExit()
 [System.Diagnostics.Process]::Start($exe, "--smoke-stage53 `"$cfg`"").WaitForExit()
@@ -164,7 +164,7 @@ $cfg = (Resolve-Path -LiteralPath '.\src\S100Viewer.Global.App\bin\Release\net8.
 
 ---
 
-## 🛰 지구본 위성 영상
+## 🛰 Satellite Imagery
 
-NASA Earth Observatory Blue Marble Next Generation(`world.200408.3x21600x10800.jpg`, `world.200407.3x5400x2700.jpg`)을 내장합니다.  
-[NASA 원본 목록](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-map/) · [NASA 이용 지침](https://www.nasa.gov/nasa-brand-center/images-and-media/)
+Includes NASA Earth Observatory Blue Marble Next Generation (`world.200408.3x21600x10800.jpg`, `world.200407.3x5400x2700.jpg`).  
+[NASA Source Catalog](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-map/) · [NASA Media Usage Guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/)
