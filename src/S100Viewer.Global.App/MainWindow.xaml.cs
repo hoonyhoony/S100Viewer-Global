@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -54,8 +55,11 @@ public partial class MainWindow : Window
     private NxGeoBounds? _lastRenderedEffectiveBounds;
     private int _lastLoadedScaleBand;
     private int _lastRenderedScaleBand;
+    private (int Width, int Height) _lastRenderedPatchSize;
     private Size _lastGlobeSurfaceSize;
+    private Size _lastStarfieldSize;
     private bool _chartLayerVisible = true;
+    private string _currentSdkStatusText = "";
     private string _lastInspectionSummary = "";
     private string _lastLoadTelemetrySummary = "";
     private S101SceneDiagnostics? _lastSceneDiagnostics;
@@ -70,7 +74,7 @@ public partial class MainWindow : Window
     internal SoundingObservation? LastSounding => _lastSounding;
     internal BitmapSource? LastPlanarBitmap => _lastPlanarBitmap;
     internal RenderPatchData? LastRenderPatch => _lastRenderPatch;
-    internal string CurrentSdkStatus => SdkStatus.Text;
+    internal string CurrentSdkStatus => _currentSdkStatusText;
     internal string CurrentSettingsStatus => SettingsStatus.Text;
     internal string CurrentBottomStatus => BottomChartStatus.Text;
     internal string CurrentInspectionStatus => _lastInspectionSummary;
@@ -96,20 +100,29 @@ public partial class MainWindow : Window
             _globe.FocusOnScale(settings.Viewer.Longitude, settings.Viewer.Latitude, initScale, 1200.0, 760.0, 0.0);
         InitializeComponent();
         UpdateDisplayModeMenuChecks(settings.Viewer.DisplayMode);
-        GlobeSurface.SizeChanged += (_, _) =>
+        PopulateStarfield(1220, 740);
+        StateChanged += (_, _) =>
         {
-            if (!_isClosing && GlobeSurface.ActualWidth > 1 && GlobeSurface.ActualHeight > 1)
-                UpdateCameraStatus();
+            UpdateWindowChromeState();
+            if (!_isClosing && WindowState != WindowState.Minimized && _currentScene is not null)
+                _ = Dispatcher.InvokeAsync(ScheduleExchangeReloadIfActive, DispatcherPriority.Loaded);
         };
-        SizeChanged += (_, e) =>
+        GlobeSurface.SizeChanged += (_, e) =>
         {
             if (!_isClosing && GlobeSurface.ActualWidth > 1 && GlobeSurface.ActualHeight > 1)
             {
-                bool significantChange = _lastGlobeSurfaceSize.Width > 1 &&
-                    (Math.Abs(e.NewSize.Width - _lastGlobeSurfaceSize.Width) >= 4.0 ||
-                     Math.Abs(e.NewSize.Height - _lastGlobeSurfaceSize.Height) >= 4.0);
+                UpdateCameraStatus();
+                if (Math.Abs(e.NewSize.Width - _lastStarfieldSize.Width) >= 24.0 ||
+                    Math.Abs(e.NewSize.Height - _lastStarfieldSize.Height) >= 24.0)
+                {
+                    PopulateStarfield(e.NewSize.Width, e.NewSize.Height);
+                }
+
+                bool significantSurfaceChange = _lastGlobeSurfaceSize.Width > 1 &&
+                    (Math.Abs(e.NewSize.Width - _lastGlobeSurfaceSize.Width) >= 24.0 ||
+                     Math.Abs(e.NewSize.Height - _lastGlobeSurfaceSize.Height) >= 24.0);
                 _lastGlobeSurfaceSize = e.NewSize;
-                if (_currentScene is not null && significantChange)
+                if (_currentScene is not null && significantSurfaceChange)
                     ScheduleExchangeReloadIfActive();
             }
         };
@@ -134,11 +147,13 @@ public partial class MainWindow : Window
         if (File.Exists(App.BundledNexoraPath))
             InitializeSdkSession(App.BundledNexoraPath);
 
-        if (autoLoadChart && (_activeS101.Protected ||
-            (_loadMode == S101LoadMode.SingleCell && _activeS101.SingleChart is not null) ||
-            (_loadMode == S101LoadMode.ExchangeSet && _activeS101.BaseSource is not null)))
+        Loaded += async (_, _) =>
         {
-            Loaded += async (_, _) =>
+            Task<bool> hiResTask = _globe.UpgradeToHighResTextureAsync();
+
+            if (autoLoadChart && (_activeS101.Protected ||
+                (_loadMode == S101LoadMode.SingleCell && _activeS101.SingleChart is not null) ||
+                (_loadMode == S101LoadMode.ExchangeSet && _activeS101.BaseSource is not null)))
             {
                 if (Settings.Viewer.InitialDisplayScale is { } loadedScale &&
                     GlobeSurface.ActualWidth > 1 && GlobeSurface.ActualHeight > 1)
@@ -157,15 +172,11 @@ public partial class MainWindow : Window
                     await RefreshExchangeSceneForCurrentViewAsync(GlobeSurface.ActualWidth, GlobeSurface.ActualHeight, forceReload: true);
                 else
                     await LoadChartAsync(_activeS101, focusAfterLoad: true);
+            }
 
-                if (!_isClosing)
-                {
-                    bool upgraded = await _globe.UpgradeToHighResTextureAsync();
-                    if (upgraded && !_isClosing)
-                        UpdateDiagnosticsTextureSummary();
-                }
-            };
-        }
+            if (!_isClosing && await hiResTask && !_isClosing)
+                UpdateDiagnosticsTextureSummary();
+        };
     }
 
     protected override void OnClosed(EventArgs e)
@@ -193,7 +204,67 @@ public partial class MainWindow : Window
 
     private void OpenChartMenu(object sender, RoutedEventArgs e) => OpenButtonContextMenu(ChartMenuButton, ChartContextMenu);
     private void OpenViewMenu(object sender, RoutedEventArgs e) => OpenButtonContextMenu(ViewMenuButton, ViewContextMenu);
-    private void OpenMoreMenu(object sender, RoutedEventArgs e) => OpenButtonContextMenu(MoreMenuButton, MoreContextMenu);
+
+    private void MinimizeWindow(object sender, RoutedEventArgs e) => SystemCommands.MinimizeWindow(this);
+
+    private void ToggleMaximizeWindow(object sender, RoutedEventArgs e)
+    {
+        if (WindowState == WindowState.Maximized)
+            SystemCommands.RestoreWindow(this);
+        else
+            SystemCommands.MaximizeWindow(this);
+    }
+
+    private void CloseWindow(object sender, RoutedEventArgs e) => SystemCommands.CloseWindow(this);
+
+    private void UpdateWindowChromeState()
+    {
+        if (WindowState == WindowState.Maximized)
+        {
+            RootWindowBorder.Padding = new Thickness(7);
+            RootWindowBorder.BorderThickness = new Thickness(0);
+            MaximizeButton.Content = "❐";
+            MaximizeButton.ToolTip = "이전 크기로 복원";
+        }
+        else
+        {
+            RootWindowBorder.Padding = new Thickness(0);
+            RootWindowBorder.BorderThickness = new Thickness(1);
+            MaximizeButton.Content = "□";
+            MaximizeButton.ToolTip = "최대화";
+        }
+    }
+
+    private void PopulateStarfield(double width, double height)
+    {
+        if (width < 10 || height < 10)
+            return;
+        _lastStarfieldSize = new Size(width, height);
+        StarfieldCanvas.Children.Clear();
+
+        var rng = new Random(20261211);
+        int starCount = (int)Math.Clamp((width * height) / 4200.0, 140, 320);
+        for (int i = 0; i < starCount; i++)
+        {
+            double x = rng.NextDouble() * width;
+            double y = rng.NextDouble() * height;
+            double roll = rng.NextDouble();
+            double size = roll < 0.72 ? 1.1 : roll < 0.94 ? 1.8 : 2.5;
+            byte alpha = (byte)rng.Next(65, roll > 0.92 ? 235 : 175);
+            Color color = roll switch
+            {
+                < 0.25 => Color.FromArgb(alpha, 186, 218, 255),
+                < 0.40 => Color.FromArgb(alpha, 255, 241, 214),
+                _ => Color.FromArgb(alpha, 240, 247, 255),
+            };
+            var brush = new SolidColorBrush(color);
+            brush.Freeze();
+            var star = new System.Windows.Shapes.Ellipse { Width = size, Height = size, Fill = brush };
+            Canvas.SetLeft(star, x);
+            Canvas.SetTop(star, y);
+            StarfieldCanvas.Children.Add(star);
+        }
+    }
 
     private static void OpenButtonContextMenu(FrameworkElement anchor, System.Windows.Controls.ContextMenu menu)
     {
@@ -206,7 +277,6 @@ public partial class MainWindow : Window
     {
         TiltPanel.Visibility = Visibility.Collapsed;
         DataSourcePanel.Visibility = Visibility.Collapsed;
-        DiagnosticsPanel.Visibility = Visibility.Collapsed;
         InfoOverlayPanel.Visibility = Visibility.Collapsed;
     }
 
@@ -226,19 +296,6 @@ public partial class MainWindow : Window
         DataSourcePanel.Visibility = wasVisible ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void OpenDiagnosticsPanel(object sender, RoutedEventArgs e)
-    {
-        bool wasVisible = DiagnosticsPanel.Visibility == Visibility.Visible;
-        CloseAllOverlays();
-        DiagnosticsPanel.Visibility = wasVisible ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private void OpenDiagnosticsFromStatus(object sender, RoutedEventArgs e)
-    {
-        CloseAllOverlays();
-        DiagnosticsPanel.Visibility = Visibility.Visible;
-    }
-
     private void OpenHelpPanel(object sender, RoutedEventArgs e)
     {
         CloseAllOverlays();
@@ -249,18 +306,6 @@ public partial class MainWindow : Window
             "• 마우스 휠 / 우측 하단 + · −: 확대·축소\n" +
             "• 지도 클릭: 부표 정보 및 반경 10 km 내 관측 측심점 조회\n" +
             "• 우측 하단 나침반 클릭 / Esc: 정면 복귀 · 창 닫기";
-        InfoOverlayPanel.Visibility = Visibility.Visible;
-    }
-
-    private void OpenAboutPanel(object sender, RoutedEventArgs e)
-    {
-        CloseAllOverlays();
-        InfoOverlayTitle.Text = "프로그램 정보";
-        InfoOverlayBody.Text =
-            "S100Viewer Global\n" +
-            "NEXORA 공개 C ABI 기반 오프라인 3D S-101 지구본 뷰어\n\n" +
-            "• 위성 배경: NASA Earth Observatory · Blue Marble Next Generation\n" +
-            "• 참고: 표시된 해도는 S-101 PC/Lua 곡면 투영 및 관측 측심값 조회이며, 인증된 ECDIS 항해 적합성 판단을 대체하지 않습니다.";
         InfoOverlayPanel.Visibility = Visibility.Visible;
     }
 
@@ -281,16 +326,6 @@ public partial class MainWindow : Window
         _globe.ChartVisual.Content = _chartLayerVisible ? _currentCurvedChartModel : null;
         if (!_chartLayerVisible)
             _globe.EncVisual.Content = null;
-    }
-
-    private async void GoToBusan(object sender, RoutedEventArgs e)
-    {
-        double vw = GlobeSurface.ActualWidth > 1 ? GlobeSurface.ActualWidth : 1200.0;
-        double vh = GlobeSurface.ActualHeight > 1 ? GlobeSurface.ActualHeight : 760.0;
-        _globe.FocusOnScale(129.08, 35.05, 175000.0, vw, vh, 0.0);
-        UpdateCameraStatus();
-        if (_loadMode == S101LoadMode.ExchangeSet)
-            await RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true);
     }
 
     private void UpdateModeUi(string? settingsError = null)
@@ -324,24 +359,6 @@ public partial class MainWindow : Window
 
     private void UpdateDiagnosticsTextureSummary()
     {
-        string texInfo = _globe.UsedFallbackTexture
-            ? $"배경 텍스처: 폴백 {_globe.TextureWidth}×{_globe.TextureHeight} ({_globe.TextureFallbackReason})"
-            : $"배경 텍스처: {_globe.TextureSourceName} ({_globe.TextureWidth}×{_globe.TextureHeight}, 디코드 {_globe.TextureDecodeMilliseconds:F0}ms)";
-        string camInfo = $" | 카메라 거리: {_globe.Distance:F6}R (고도 {_globe.HeightAboveSurface * GlobeScene.EarthRadiusMeters:F0}m)";
-        string patchInfo = "";
-        if (_lastRenderPatch is { } p)
-        {
-            string overZoom = p.RequestedDisplayScale > 0 && p.EffectiveDisplayScale > p.RequestedDisplayScale * 1.15
-                ? $" [초과확대: 요청 1:{p.RequestedDisplayScale:N0} → 확정 1:{p.EffectiveDisplayScale:N0}]"
-                : "";
-            patchInfo = $" | 해도 패치: {p.Width}×{p.Height} (1:{p.EffectiveDisplayScale:N0}, {p.GroundMetersPerPixel:F2}m/px, 모드 {p.DisplayMode}, 렌더 {p.RenderMilliseconds:F0}ms, 폴백 {p.FallbackCount}/{p.PortrayalFallbacks}건){overZoom}";
-        }
-        string cacheInfo = $" | 준비 캐시: {_preparedCacheStatusNote}";
-        if (_lastSceneDiagnostics?.Cache is { } c)
-        {
-            cacheInfo += $" (디스크적중 {c.DiskHits}/미스 {c.DiskMisses}, 메모리적중 {c.MemoryHits}, Lua {c.PortrayalLuaMs:F0}ms)";
-        }
-        DiagnosticsDetailText.Text = texInfo + camInfo + patchInfo + cacheInfo;
     }
 
     private void UpdateDisplayModeMenuChecks(uint mode)
@@ -402,14 +419,18 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SetChartLoadingIndicator(bool isLoading)
+    {
+        ChartLoadingProgressBar.Visibility = isLoading ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void SetChartStatus(string shortBottomText, string detailedSdkText, bool isWarning = false)
     {
         BottomChartStatus.Text = shortBottomText;
         BottomChartStatus.Foreground = isWarning
-            ? new SolidColorBrush(Color.FromRgb(251, 191, 36))
-            : new SolidColorBrush(Color.FromRgb(159, 182, 202));
-        SdkStatus.Text = detailedSdkText;
-        UpdateDiagnosticsTextureSummary();
+            ? new SolidColorBrush(Color.FromRgb(180, 83, 9))
+            : new SolidColorBrush(Color.FromRgb(43, 84, 130));
+        _currentSdkStatusText = detailedSdkText;
     }
 
     private async void ToggleS101Mode(object sender, RoutedEventArgs e)
@@ -442,13 +463,6 @@ public partial class MainWindow : Window
 
         _exchangeReloadTimer.Stop();
         _exchangeReloadTimer.Start();
-    }
-
-    private void ResetView(object sender, RoutedEventArgs e)
-    {
-        _globe.Reset();
-        UpdateCameraStatus();
-        ScheduleExchangeReloadIfActive();
     }
 
     private void ResetTilt(object sender, RoutedEventArgs e)
@@ -785,19 +799,6 @@ public partial class MainWindow : Window
                $"({target.Position.LongitudeDegrees:F6}°, {target.Position.LatitudeDegrees:F6}°)";
     }
 
-    private void SelectSdk(object sender, RoutedEventArgs e)
-    {
-        var dialog = new OpenFileDialog
-        {
-            Title = "NEXORA DLL 선택",
-            Filter = "NEXORA SDK (NEXORA.dll)|NEXORA.dll",
-            CheckFileExists = true,
-            FileName = "NEXORA.dll"
-        };
-        if (dialog.ShowDialog(this) == true)
-            InitializeSdkSession(dialog.FileName);
-    }
-
     private async void SelectSingleChart(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog
@@ -930,9 +931,13 @@ public partial class MainWindow : Window
             if (!renderPortrayalPatch)
                 return true;
 
+            var (expectedW, expectedH, _, _) = ComputePatchRenderSpec(viewportWidth, viewportHeight, includeTargetScale: false);
+            bool resolutionMatches = Math.Abs(_lastRenderedPatchSize.Width - expectedW) <= 16 &&
+                                     Math.Abs(_lastRenderedPatchSize.Height - expectedH) <= 16;
             if (_lastRenderedEffectiveBounds is { } eff &&
                 BoundsContains(eff, visible) &&
-                _lastRenderedScaleBand == visible.ScaleBand)
+                _lastRenderedScaleBand == visible.ScaleBand &&
+                resolutionMatches)
             {
                 return true;
             }
@@ -970,15 +975,36 @@ public partial class MainWindow : Window
         }
     }
 
-    private (int RenderWidth, int RenderHeight) ComputeRenderSize(double viewportWidth, double viewportHeight)
+    private (int RenderWidth, int RenderHeight, GeoPoint? CenterGeo, double? TargetDisplayScale) ComputePatchRenderSpec(
+        double viewportWidth,
+        double viewportHeight,
+        bool includeTargetScale)
     {
+        const int MaxRenderDimension = 3072;
         double w = viewportWidth > 1 ? viewportWidth : 1200;
         double h = viewportHeight > 1 ? viewportHeight : 760;
         var (dpiX, dpiY) = GetCurrentDpiScale();
-        // 물리 장치 픽셀 기준 1:1 texel-to-pixel + 사방 12% 오버스캔(1.24x) 확보
-        int rw = Math.Clamp((int)Math.Round(w * 1.24 * dpiX), 256, 2560);
-        int rh = Math.Clamp((int)Math.Round(h * 1.24 * dpiY), 256, 2560);
-        return (rw, rh);
+        // 물리 장치 픽셀 기준 1:1 texel-to-pixel + 사방 12% 오버스캔(1.24x) 확보.
+        // 초대형/울트라와이드 모니터에서 상한(3072px)에 걸릴 경우 비율을 유지해 축소하고 targetScale을 역보정해 전체 화면을 덮는다.
+        double desiredW = w * 1.24 * dpiX;
+        double desiredH = h * 1.24 * dpiY;
+        double fitScale = Math.Min(1.0, Math.Min((double)MaxRenderDimension / desiredW, (double)MaxRenderDimension / desiredH));
+        int rw = Math.Clamp((int)Math.Round(desiredW * fitScale), 256, MaxRenderDimension);
+        int rh = Math.Clamp((int)Math.Round(desiredH * fitScale), 256, MaxRenderDimension);
+
+        GeoPoint? centerGeo = null;
+        double? targetScale = null;
+        if (includeTargetScale && _globe.TiltDegrees < 15.0)
+        {
+            var (_, scaleX, _, _) = _globe.ComputeCenterHorizontalAndVerticalScale(viewportWidth, viewportHeight);
+            if (scaleX > 0)
+            {
+                double texelsPerDip = rw / (w * 1.24);
+                centerGeo = new GeoPoint(_globe.Longitude, _globe.Latitude);
+                targetScale = scaleX / Math.Max(0.1, texelsPerDip);
+            }
+        }
+        return (rw, rh, centerGeo, targetScale);
     }
 
     private async Task<bool> ExecuteRasterPatchOnlyAsync(
@@ -992,6 +1018,7 @@ public partial class MainWindow : Window
             return false;
 
         _isLoadingChart = true;
+        SetChartLoadingIndicator(true);
         long gen = _sceneGeneration;
         try
         {
@@ -1001,19 +1028,8 @@ public partial class MainWindow : Window
                 renderTarget.SouthLatitudeDegrees,
                 renderTarget.EastLongitudeDegrees,
                 renderTarget.NorthLatitudeDegrees);
-            var (renderW, renderH) = ComputeRenderSize(viewportWidth, viewportHeight);
-            var (dpiX, _) = GetCurrentDpiScale();
-            GeoPoint? centerGeo = null;
-            double? targetScale = null;
-            if (_globe.TiltDegrees < 15.0)
-            {
-                var (_, scaleX, _, _) = _globe.ComputeCenterHorizontalAndVerticalScale(viewportWidth, viewportHeight);
-                if (scaleX > 0)
-                {
-                    centerGeo = new GeoPoint(_globe.Longitude, _globe.Latitude);
-                    targetScale = scaleX / dpiX;
-                }
-            }
+            var (renderW, renderH, centerGeo, targetScale) = ComputePatchRenderSpec(
+                viewportWidth, viewportHeight, includeTargetScale: true);
 
             RenderPatchData patch = await _nexoraSession.RenderChartPatchAsync(
                 renderBounds, renderW, renderH, ct, centerGeo, targetScale);
@@ -1037,6 +1053,7 @@ public partial class MainWindow : Window
             _lastRenderPatch = patch;
             _lastRenderedEffectiveBounds = patch.EffectiveBounds;
             _lastRenderedScaleBand = visible.ScaleBand;
+            _lastRenderedPatchSize = (patch.Width, patch.Height);
             _globe.SetChartContent(_chartLayerVisible ? curved.Model : null, buildOrigin);
             UpdateDiagnosticsTextureSummary();
             return true;
@@ -1049,6 +1066,7 @@ public partial class MainWindow : Window
         finally
         {
             _isLoadingChart = false;
+            SetChartLoadingIndicator(false);
             if (_pendingExchangeReload && !_isClosing && _loadMode == S101LoadMode.ExchangeSet)
             {
                 _pendingExchangeReload = false;
@@ -1067,6 +1085,7 @@ public partial class MainWindow : Window
         CancellationToken ct)
     {
         _isLoadingChart = true;
+        SetChartLoadingIndicator(true);
         long gen = ++_sceneGeneration;
         _soundingRequestId++;
 
@@ -1157,19 +1176,8 @@ public partial class MainWindow : Window
                 $"다중 셀 로딩 중 ({visible.WestLongitudeDegrees:F2}°~{visible.EastLongitudeDegrees:F2}°, " +
                 $"{visible.SouthLatitudeDegrees:F2}°~{visible.NorthLatitudeDegrees:F2}° · ~{visible.TargetGroundMetersPerPixel:F0}m/px)...");
 
-            var (renderW, renderH) = ComputeRenderSize(viewportWidth, viewportHeight);
-            var (dpiX, _) = GetCurrentDpiScale();
-            GeoPoint? targetCenterGeo = null;
-            double? targetDisplayScale = null;
-            if (renderPortrayalPatch && _globe.TiltDegrees < 15.0)
-            {
-                var (_, scaleX, _, _) = _globe.ComputeCenterHorizontalAndVerticalScale(viewportWidth, viewportHeight);
-                if (scaleX > 0)
-                {
-                    targetCenterGeo = new GeoPoint(_globe.Longitude, _globe.Latitude);
-                    targetDisplayScale = scaleX / dpiX;
-                }
-            }
+            var (renderW, renderH, targetCenterGeo, targetDisplayScale) = ComputePatchRenderSpec(
+                viewportWidth, viewportHeight, includeTargetScale: renderPortrayalPatch);
 
             uint maxCells = (isWideOverviewScale || isHarborDetailScale) ? 12u : DefaultExchangeMaxCells;
             var cachedKeys = _verifiedCoverageCache
@@ -1316,6 +1324,7 @@ public partial class MainWindow : Window
                 _lastRenderPatch = response.RenderPatch;
                 _lastRenderedEffectiveBounds = response.RenderPatch!.EffectiveBounds;
                 _lastRenderedScaleBand = visible.ScaleBand;
+                _lastRenderedPatchSize = (response.RenderPatch.Width, response.RenderPatch.Height);
                 _globe.SetChartContent(_chartLayerVisible ? curved.Model : null, buildOrigin);
                 _globe.SetEncContent(null, default);
             }
@@ -1392,6 +1401,7 @@ public partial class MainWindow : Window
         finally
         {
             _isLoadingChart = false;
+            SetChartLoadingIndicator(false);
             if (_pendingExchangeReload && !_isClosing && _loadMode == S101LoadMode.ExchangeSet)
             {
                 _pendingExchangeReload = false;
@@ -1407,6 +1417,7 @@ public partial class MainWindow : Window
             return false;
 
         _isLoadingChart = true;
+        SetChartLoadingIndicator(true);
         _sceneGeneration++;
         _soundingRequestId++;
         try
@@ -1499,6 +1510,7 @@ public partial class MainWindow : Window
         finally
         {
             _isLoadingChart = false;
+            SetChartLoadingIndicator(false);
         }
     }
 
