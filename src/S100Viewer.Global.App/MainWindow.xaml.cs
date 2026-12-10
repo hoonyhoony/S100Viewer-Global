@@ -130,15 +130,16 @@ public partial class MainWindow : Window
         {
             SettingsStatus.Text = $"설정 읽기 실패 · {settingsError} · 기본 카메라 적용";
         }
-        else if (_activeS101.Protected)
-        {
-            SettingsStatus.Text = "보호 S-101(S101_protected=true)은 1~3단계에서 지원하지 않습니다.";
-        }
         else if (_loadMode == S101LoadMode.ExchangeSet)
         {
+            string prefix = _activeS101.Protected ? "[보호 다중 셀 모드]" : "[다중 셀 모드]";
             string baseName = _activeS101.BaseSource is not null ? Path.GetFileName(_activeS101.BaseSource) : "미지정";
             string updName = _activeS101.UpdateSource is not null ? $" + Update({Path.GetFileName(_activeS101.UpdateSource)})" : "";
-            SettingsStatus.Text = $"[다중 셀 모드] Base: {baseName}{updName}";
+            SettingsStatus.Text = $"{prefix} Base: {baseName}{updName}";
+        }
+        else if (_activeS101.Protected)
+        {
+            SettingsStatus.Text = "보호 S-101 단일 셀은 미지원 · S101_data_root(Exchange Set)를 지정하세요.";
         }
         else if (_activeS101.SingleChart is not null)
         {
@@ -550,13 +551,6 @@ public partial class MainWindow : Window
 
         try
         {
-            if (s101.Protected)
-            {
-                await ClearEncSceneAsync();
-                SdkStatus.Text = "보호 S-101(S101_protected=true)은 1~3단계에서 지원하지 않습니다.";
-                return false;
-            }
-
             if (_nexoraSession is null)
             {
                 if (_activeLibraryPath is not null && File.Exists(_activeLibraryPath))
@@ -568,6 +562,18 @@ public partial class MainWindow : Window
                 {
                     await ClearEncSceneAsync();
                     SdkStatus.Text = "SDK 로드 실패 · NEXORA.dll이 준비되지 않았습니다.";
+                    return false;
+                }
+            }
+
+            ProtectedExchangeOptions? protectedOpts = null;
+            if (s101.Protected)
+            {
+                string? authError = ValidateProtectedExchangePaths(s101, out protectedOpts);
+                if (authError is not null || protectedOpts is null)
+                {
+                    ClearVisualSceneOnly();
+                    SdkStatus.Text = $"보호 인증 오류 · {authError}";
                     return false;
                 }
             }
@@ -601,6 +607,7 @@ public partial class MainWindow : Window
             SdkStatus.Text = $"다중 셀 로딩 중 ({visible.WestLongitudeDegrees:F2}°~{visible.EastLongitudeDegrees:F2}°, " +
                              $"{visible.SouthLatitudeDegrees:F2}°~{visible.NorthLatitudeDegrees:F2}° · ~{visible.TargetGroundMetersPerPixel:F0}m/px)...";
 
+            uint maxCells = _globe.Distance <= 1.08 ? 8u : DefaultExchangeMaxCells;
             NexoraExchangeSceneResponse response = await _nexoraSession.LoadExchangeSceneAndQueryAsync(
                 s101.FeatureCatalogue!,
                 s101.PortrayalCatalogue!,
@@ -608,7 +615,8 @@ public partial class MainWindow : Window
                 updCatPath,
                 selNx,
                 qryNx,
-                DefaultExchangeMaxCells,
+                maxCells,
+                protectedOpts,
                 ct);
 
             if (_isClosing || ct.IsCancellationRequested || gen != _sceneGeneration)
@@ -624,6 +632,7 @@ public partial class MainWindow : Window
             }
 
             S101ChartScene scene = await Task.Run(() => S101ChartQueryParser.Parse(response.RawObjectsJson), ct);
+            S101SceneDiagnostics diag = S101SceneDiagnostics.Parse(response.RawSceneInfoJson);
             EncLayerBuildResult built = await Task.Run(() => EncLayerBuilder.Build(scene), ct);
 
             if (_isClosing || ct.IsCancellationRequested || gen != _sceneGeneration)
@@ -643,14 +652,32 @@ public partial class MainWindow : Window
             string cellList = scene.Cells.Count > 0
                 ? string.Join(", ", scene.Cells.Select(c => c.DatasetId))
                 : $"{response.SelectedCells}개";
+            var diagParts = new List<string>();
+            if (response.ExcludedUnpermitted > 0 || diag.ExcludedBaseCells > 0)
+                diagParts.Add($"미허가/제외 {Math.Max((int)response.ExcludedUnpermitted, diag.ExcludedBaseCells)}건");
+            if (diag.WithheldUpdateChains > 0)
+                diagParts.Add($"업데이트 보류 {diag.WithheldUpdateChains}건");
+            if (diag.SkippedCells > 0)
+                diagParts.Add($"건너뜀 {diag.SkippedCells}건");
+            string diagNote = diagParts.Count > 0 ? $" · {string.Join(", ", diagParts)}" : "";
+            string modeLabel = s101.Protected ? "보호 다중 셀" : "다중 셀";
+
             SdkStatus.Text =
-                $"NEXORA {response.SdkVersion} · 다중 셀({response.SelectedCells}개, 후보 {response.CandidateCellCount}개, 업데이트 {response.AppliedUpdates}건): " +
+                $"NEXORA {response.SdkVersion} · {modeLabel}({response.SelectedCells}개, 후보 {response.CandidateCellCount}개, 업데이트 {response.AppliedUpdates}건{diagNote}): " +
                 $"{cellList} · 전체 {scene.Objects.Count}개 (해안선 {built.CoastlineCount}, 부표 {built.BuoyCount}){regionNote}";
 
             return true;
         }
         catch (OperationCanceledException)
         {
+            return false;
+        }
+        catch (NexoraException error) when (error.ResultCode == NexoraResult.Authorization)
+        {
+            if (_isClosing || gen != _sceneGeneration)
+                return false;
+            ClearVisualSceneOnly();
+            SdkStatus.Text = $"보호 인증 오류 [Authorization] · {error.Message}";
             return false;
         }
         catch (NexoraException error) when (error.ResultCode == NexoraResult.SceneLimit)
@@ -661,12 +688,20 @@ public partial class MainWindow : Window
             SdkStatus.Text = $"다중 셀 · 조회 상한 도달(65,536객체/64MiB 초과) · 더 확대하세요 ({preserved})";
             return false;
         }
-        catch (Exception error) when (error is NexoraException or InvalidDataException or InvalidOperationException or IOException)
+        catch (Exception error) when (error is NexoraException or InvalidDataException or InvalidOperationException or IOException or ArgumentException or DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
             if (_isClosing || gen != _sceneGeneration)
                 return false;
-            string preserved = _currentScene is not null ? "이전 유효 장면 유지" : "표시 없음";
-            SdkStatus.Text = $"다중 셀 오류 · {error.Message} ({preserved})";
+            if (s101.Protected)
+            {
+                ClearVisualSceneOnly();
+                SdkStatus.Text = $"보호 다중 셀 오류 · {error.Message}";
+            }
+            else
+            {
+                string preserved = _currentScene is not null ? "이전 유효 장면 유지" : "표시 없음";
+                SdkStatus.Text = $"다중 셀 오류 · {error.Message} ({preserved})";
+            }
             return false;
         }
         finally
@@ -859,6 +894,35 @@ public partial class MainWindow : Window
                 return $"Update CATALOG.XML을 찾을 수 없습니다: {updateCataloguePath}";
         }
 
+        return null;
+    }
+
+    private static string? ValidateProtectedExchangePaths(
+        S101Settings s101,
+        out ProtectedExchangeOptions? options)
+    {
+        options = null;
+        if (string.IsNullOrWhiteSpace(s101.Permit))
+            return "S101_permit이 지정되지 않았습니다.";
+        if (!File.Exists(s101.Permit))
+            return $"Permit 파일을 찾을 수 없습니다: {s101.Permit}";
+
+        if (string.IsNullOrWhiteSpace(s101.PermitSignature))
+            return "S101_permit_signature가 지정되지 않았습니다.";
+        if (!File.Exists(s101.PermitSignature))
+            return $"Permit 서명 파일을 찾을 수 없습니다: {s101.PermitSignature}";
+
+        if (string.IsNullOrWhiteSpace(s101.TrustRoot))
+            return "part15_trust_root가 지정되지 않았습니다.";
+        if (!File.Exists(s101.TrustRoot))
+            return $"신뢰 루트 인증서를 찾을 수 없습니다: {s101.TrustRoot}";
+
+        if (string.IsNullOrWhiteSpace(s101.OemModule))
+            return "S101_oem_module이 지정되지 않았습니다.";
+        if (!File.Exists(s101.OemModule))
+            return $"OEM 모듈 DLL을 찾을 수 없습니다: {s101.OemModule}";
+
+        options = new ProtectedExchangeOptions(s101.Permit, s101.PermitSignature, s101.TrustRoot, s101.OemModule);
         return null;
     }
 

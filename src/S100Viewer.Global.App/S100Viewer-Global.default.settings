@@ -10,6 +10,7 @@ S101_update_data_root=
 S101_permit=
 S101_permit_signature=
 part15_trust_root=
+S101_oem_module=
 S101_protected=false
 
 [Viewer]

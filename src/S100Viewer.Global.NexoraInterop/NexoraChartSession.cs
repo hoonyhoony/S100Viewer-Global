@@ -32,6 +32,12 @@ public sealed record SoundingObservation(
     double LatitudeDegrees,
     string DatasetId);
 
+public sealed record ProtectedExchangeOptions(
+    string PermitPath,
+    string PermitSignaturePath,
+    string TrustRootPath,
+    string OemModulePath);
+
 public sealed record NexoraExchangeSceneResponse(
     bool HasCells,
     uint CandidateCellCount,
@@ -63,6 +69,8 @@ public sealed class NexoraChartSession : IDisposable
     private readonly NexoraNative.NxSelectS101Cells _selectS101Cells;
     private readonly NexoraNative.NxLoadExchangeScene _loadExchangeScene;
     private readonly NexoraNative.NxGetSceneInfo _getSceneInfo;
+    private readonly NexoraNative.NxSetPart15TrustRootPath _setPart15TrustRootPath;
+    private readonly NexoraNative.NxSetPart15OemOperations _setPart15OemOperations;
 
     private readonly BlockingCollection<Action> _workQueue = new();
     private readonly Thread _ownerThread;
@@ -70,6 +78,8 @@ public sealed class NexoraChartSession : IDisposable
 
     private Exception? _initError;
     private IntPtr _context;
+    private IntPtr _oemLibrary;
+    private string? _boundOemPath;
     private bool _hasOpenChart;
     private bool _disposed;
 
@@ -117,6 +127,8 @@ public sealed class NexoraChartSession : IDisposable
             _selectS101Cells = GetExport<NexoraNative.NxSelectS101Cells>("nxSelectS101Cells");
             _loadExchangeScene = GetExport<NexoraNative.NxLoadExchangeScene>("nxLoadExchangeScene");
             _getSceneInfo = GetExport<NexoraNative.NxGetSceneInfo>("nxGetSceneInfo");
+            _setPart15TrustRootPath = GetExport<NexoraNative.NxSetPart15TrustRootPath>("nxSetPart15TrustRootPath");
+            _setPart15OemOperations = GetExport<NexoraNative.NxSetPart15OemOperations>("nxSetPart15OemOperations");
 
             _ownerThread = new Thread(OwnerThreadLoop)
             {
@@ -228,6 +240,7 @@ public sealed class NexoraChartSession : IDisposable
         NxGeoBounds selectionBounds,
         NxGeoBounds queryBounds,
         uint maximumCells = 4,
+        ProtectedExchangeOptions? protectedOptions = null,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -238,6 +251,12 @@ public sealed class NexoraChartSession : IDisposable
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                if (protectedOptions is not null)
+                {
+                    ConfigurePart15OnOwnerThread(protectedOptions.TrustRootPath, protectedOptions.OemModulePath);
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
 
                 uint candidateCount = CountCandidateCellsOnOwnerThread(baseCataloguePath, selectionBounds, maximumCells);
                 if (candidateCount == 0)
@@ -264,7 +283,7 @@ public sealed class NexoraChartSession : IDisposable
 
                 NxSceneReport report = LoadExchangeSceneOnOwnerThread(
                     featureCataloguePath, portrayalCataloguePath, baseCataloguePath, updateCataloguePath,
-                    selectionBounds, maximumCells);
+                    selectionBounds, maximumCells, protectedOptions);
 
                 cancellationToken.ThrowIfCancellationRequested();
 
@@ -420,7 +439,12 @@ public sealed class NexoraChartSession : IDisposable
         IntPtr catPtr = Marshal.StringToCoTaskMemUTF8(cataloguePath);
         try
         {
-            int r = _selectS101Cells(_context, catPtr, in bounds, maximumCells, null, 0, out uint count);
+            var cells = new NxS101CellInfo[maximumCells];
+            uint cellSize = (uint)Marshal.SizeOf<NxS101CellInfo>();
+            for (int i = 0; i < cells.Length; i++)
+                cells[i].StructSize = cellSize;
+
+            int r = _selectS101Cells(_context, catPtr, in bounds, maximumCells, cells, maximumCells, out uint count);
             if (r == (int)NexoraResult.NotFound)
                 return 0;
             if (r == (int)NexoraResult.SceneLimit)
@@ -435,13 +459,80 @@ public sealed class NexoraChartSession : IDisposable
         }
     }
 
+    private void ConfigurePart15OnOwnerThread(string trustRootPath, string oemModulePath)
+    {
+        if (!Path.IsPathFullyQualified(trustRootPath))
+            throw new ArgumentException("신뢰 루트 인증서의 절대 경로를 지정하세요.", nameof(trustRootPath));
+        if (!Path.IsPathFullyQualified(oemModulePath))
+            throw new ArgumentException("OEM 모듈 DLL의 절대 경로를 지정하세요.", nameof(oemModulePath));
+
+        if (_oemLibrary == IntPtr.Zero)
+        {
+            IntPtr oemLib = NativeLibrary.Load(
+                oemModulePath,
+                typeof(NexoraChartSession).Assembly,
+                DllImportSearchPath.UseDllDirectoryForDependencies | DllImportSearchPath.SafeDirectories);
+            try
+            {
+                var getOemOps = Marshal.GetDelegateForFunctionPointer<NexoraNative.NxPart15GetOemOperations>(
+                    NativeLibrary.GetExport(oemLib, "nxPart15GetOemOperations"));
+
+                var ops = new NxPart15OemOperations
+                {
+                    StructSize = (uint)Marshal.SizeOf<NxPart15OemOperations>(),
+                    Version = NexoraNative.Part15OemOperationsVersion,
+                };
+                int getResult = getOemOps(ref ops);
+                if (getResult != (int)NexoraResult.Ok)
+                {
+                    string msg = GetResultMessageText(getResult);
+                    throw new NexoraException((NexoraResult)getResult, $"nxPart15GetOemOperations 실패 [{(NexoraResult)getResult}]: {msg}");
+                }
+                if (ops.StructSize != (uint)Marshal.SizeOf<NxPart15OemOperations>() ||
+                    ops.Version != NexoraNative.Part15OemOperationsVersion ||
+                    ops.IssueUserPermit == IntPtr.Zero ||
+                    ops.UnwrapDatasetKey == IntPtr.Zero)
+                {
+                    throw new InvalidOperationException("OEM 모듈이 유효한 Part 15 v1 연산 테이블을 반환하지 않았습니다.");
+                }
+
+                int setOemResult = _setPart15OemOperations(_context, in ops);
+                ThrowIfFailed(setOemResult, "nxSetPart15OemOperations");
+
+                _oemLibrary = oemLib;
+                _boundOemPath = oemModulePath;
+            }
+            catch
+            {
+                NativeLibrary.Free(oemLib);
+                throw;
+            }
+        }
+        else if (!string.Equals(_boundOemPath, oemModulePath, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("이미 다른 OEM 모듈이 현재 Context에 바인딩되어 있습니다.");
+        }
+
+        IntPtr trustPtr = Marshal.StringToCoTaskMemUTF8(trustRootPath);
+        try
+        {
+            int trustResult = _setPart15TrustRootPath(_context, trustPtr);
+            ThrowIfFailed(trustResult, "nxSetPart15TrustRootPath");
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(trustPtr);
+        }
+    }
+
     private NxSceneReport LoadExchangeSceneOnOwnerThread(
         string fcPath,
         string pcPath,
         string baseCataloguePath,
         string? updateCataloguePath,
         NxGeoBounds bounds,
-        uint maximumCells)
+        uint maximumCells,
+        ProtectedExchangeOptions? protectedOptions)
     {
         IntPtr fcPtr = Marshal.StringToCoTaskMemUTF8(fcPath);
         IntPtr pcPtr = Marshal.StringToCoTaskMemUTF8(pcPath);
@@ -449,23 +540,29 @@ public sealed class NexoraChartSession : IDisposable
         IntPtr updPtr = string.IsNullOrWhiteSpace(updateCataloguePath)
             ? IntPtr.Zero
             : Marshal.StringToCoTaskMemUTF8(updateCataloguePath);
+        IntPtr permitPtr = protectedOptions is null
+            ? IntPtr.Zero
+            : Marshal.StringToCoTaskMemUTF8(protectedOptions.PermitPath);
+        IntPtr permitSigPtr = protectedOptions is null
+            ? IntPtr.Zero
+            : Marshal.StringToCoTaskMemUTF8(protectedOptions.PermitSignaturePath);
 
         try
         {
             var options = new NxExchangeSceneOptions
             {
                 StructSize = (uint)Marshal.SizeOf<NxExchangeSceneOptions>(),
-                Flags = 0,
+                Flags = protectedOptions is null ? 0u : NexoraNative.ProtectedOpenRequireTrustedSignature,
                 MaximumCells = maximumCells,
-                PortrayalMode = 0, // 3단계: 구조적 객체·측심점 조회용
+                PortrayalMode = 0, // 구조적 객체·측심점 조회용
                 Palette = 0,
                 Reserved = 0,
                 FeatureCataloguePath = fcPtr,
                 PortrayalCataloguePath = pcPtr,
                 BaseCataloguePath = basePtr,
                 UpdateCataloguePath = updPtr,
-                PermitPath = IntPtr.Zero,
-                PermitSignaturePath = IntPtr.Zero,
+                PermitPath = permitPtr,
+                PermitSignaturePath = permitSigPtr,
                 CredentialCallback = IntPtr.Zero,
                 CredentialUserData = IntPtr.Zero,
                 Bounds = bounds,
@@ -487,6 +584,10 @@ public sealed class NexoraChartSession : IDisposable
             Marshal.FreeCoTaskMem(basePtr);
             if (updPtr != IntPtr.Zero)
                 Marshal.FreeCoTaskMem(updPtr);
+            if (permitPtr != IntPtr.Zero)
+                Marshal.FreeCoTaskMem(permitPtr);
+            if (permitSigPtr != IntPtr.Zero)
+                Marshal.FreeCoTaskMem(permitSigPtr);
         }
     }
 
@@ -581,6 +682,11 @@ public sealed class NexoraChartSession : IDisposable
 
         _workQueue.Dispose();
         _initialized.Dispose();
+        if (_oemLibrary != IntPtr.Zero)
+        {
+            NativeLibrary.Free(_oemLibrary);
+            _oemLibrary = IntPtr.Zero;
+        }
         NativeLibrary.Free(_library);
     }
 }

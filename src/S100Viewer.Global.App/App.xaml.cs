@@ -37,6 +37,11 @@ public partial class App : Application
             _ = RunSmokeStage3Async(e.Args);
             return;
         }
+        if (e.Args.Length > 0 && e.Args[0] == "--smoke-stage4")
+        {
+            _ = RunSmokeStage4Async(e.Args);
+            return;
+        }
 
         GlobalSettings settings;
         string? settingsError = null;
@@ -583,6 +588,148 @@ public partial class App : Application
         catch (Exception error)
         {
             File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "S100Viewer-Global-smoke-stage3-error.txt"), error.ToString());
+            Shutdown(1);
+        }
+    }
+
+    private async Task RunSmokeStage4Async(string[] args)
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        try
+        {
+            if (args.Length is < 2 or > 3)
+                throw new ArgumentException("--smoke-stage4 <korea settings 파일> [캡처 출력 폴더]");
+
+            GlobalSettings settings = GlobalSettings.Read(args[1]);
+            string? captureDir = args.Length == 3 ? args[2] : null;
+            if (captureDir is not null)
+                Directory.CreateDirectory(captureDir);
+
+            var log = new List<string>();
+            var proc = System.Diagnostics.Process.GetCurrentProcess();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var window = new MainWindow(settings, autoLoadChart: false);
+            try
+            {
+                const double vw = 960.0;
+                const double vh = 640.0;
+
+                // 1. 보호 오류·재시도 시험 (Permit 누락 / 서명 누락 / 신뢰 루트 오류 / OEM 누락 -> 무자료로 표시하지 않음)
+                window.Globe.FocusOn(settings.Viewer.Longitude, settings.Viewer.Latitude, settings.Viewer.Distance, 0.0);
+
+                var badCases = new (string Label, S101Settings Bad)[]
+                {
+                    ("MissingPermit", settings.S101 with { Permit = Path.Combine(AppContext.BaseDirectory, "missing_permit.xml") }),
+                    ("MissingSig", settings.S101 with { PermitSignature = Path.Combine(AppContext.BaseDirectory, "missing_permit.sign") }),
+                    ("MissingTrust", settings.S101 with { TrustRoot = Path.Combine(AppContext.BaseDirectory, "missing_trust.crt") }),
+                    ("MissingOem", settings.S101 with { OemModule = Path.Combine(AppContext.BaseDirectory, "missing_oem.dll") }),
+                };
+
+                foreach (var (label, badS101) in badCases)
+                {
+                    bool ok = await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, overrideSettings: badS101);
+                    if (ok || window.CurrentScene is not null || window.CurrentSdkStatus.Contains("S-101 셀 없음", StringComparison.Ordinal))
+                        throw new InvalidOperationException($"{label} 오류가 무자료 또는 성공으로 처리됨: {window.CurrentSdkStatus}");
+                    log.Add($"AuthError({label}): {window.CurrentSdkStatus}");
+                }
+
+                // 2. 정상 한국 보호 Exchange Set 로드 — 부산항 (129.08E, 35.05N)
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, overrideSettings: settings.S101))
+                    throw new InvalidOperationException($"부산항 보호 로드 실패: {window.CurrentSdkStatus}");
+                watch.Stop();
+                proc.Refresh();
+
+                S101ChartScene busanScene = window.CurrentScene ?? throw new InvalidOperationException("부산 scene null");
+                string busanCells = string.Join(",", busanScene.Cells.Select(c => c.DatasetId));
+                int busanCoast = busanScene.Coastlines.Count();
+                int busanBuoys = busanScene.Buoys.Count();
+                if (busanCoast == 0 || busanBuoys == 0)
+                    throw new InvalidOperationException($"부산 해안선({busanCoast}) 또는 부표({busanBuoys})가 비어 있습니다.");
+
+                var bmpBusanFront = window.RenderViewportBitmap((int)vw, (int)vh);
+                var (busanCoastPx, busanBuoyPx) = CountEncPixels(bmpBusanFront);
+                if (busanCoastPx == 0 || busanBuoyPx == 0)
+                    throw new InvalidOperationException($"부산 첫 화면에 해안선({busanCoastPx}px) 또는 부표({busanBuoyPx}px) 픽셀이 없습니다.");
+
+                log.Add($"BusanFront: firstValidMs={watch.Elapsed.TotalMilliseconds:F1} peakMB={proc.PeakWorkingSet64 / (1024.0 * 1024.0):F1} " +
+                        $"status=[{window.CurrentSdkStatus}] pixels(coast={busanCoastPx},buoy={busanBuoyPx})");
+
+                // 부산 45도 기울이기 + 부표 선택 + 측심점 조회
+                S101ChartObject busanBuoy = busanScene.Buoys.First();
+                GeoPoint busanBuoyPt = busanBuoy.Parts[0].Coordinates[0];
+                window.Globe.FocusOn(busanBuoyPt.LongitudeDegrees, busanBuoyPt.LatitudeDegrees, 1.045, 45.0);
+                if (!window.Globe.TryProjectGeoToViewportDip(busanBuoyPt.LongitudeDegrees, busanBuoyPt.LatitudeDegrees, EncLayerBuilder.BuoyPickRadius, vw, vh, out Point busanDip))
+                    throw new InvalidOperationException("부산 부표 투영 실패");
+                await window.InspectAtViewportDipAsync(busanDip, vw, vh);
+                if (window.SelectedBuoy?.ChartObject.DatasetId != busanBuoy.DatasetId ||
+                    window.SelectedBuoy?.ChartObject.SourceFeatureId != busanBuoy.SourceFeatureId)
+                    throw new InvalidOperationException($"부산 부표 선택 불일치: {window.CurrentInspectionStatus}");
+                log.Add($"BusanTilt45Inspect: {window.CurrentInspectionStatus}");
+                var bmpBusanTilt = window.RenderViewportBitmap((int)vw, (int)vh);
+
+                // 3. 인천항 (126.60E, 37.45N, 45도) 전환 -> 셀 교체 및 이전 부표/측심 초기화 확인
+                window.Globe.FocusOn(126.60, 37.45, 1.05, 45.0);
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, overrideSettings: settings.S101))
+                    throw new InvalidOperationException($"인천항 보호 로드 실패: {window.CurrentSdkStatus}");
+                if (window.SelectedBuoy is not null || window.LastSounding is not null)
+                    throw new InvalidOperationException("인천 전환 후 이전 부산 부표/측심 선택이 남아 있습니다.");
+
+                S101ChartScene incheonScene = window.CurrentScene ?? throw new InvalidOperationException("인천 scene null");
+                string incheonCells = string.Join(",", incheonScene.Cells.Select(c => c.DatasetId));
+                if (incheonCells == busanCells)
+                    throw new InvalidOperationException($"부산과 인천 셀이 동일합니다: {incheonCells}");
+                log.Add($"IncheonTilt45: status=[{window.CurrentSdkStatus}]");
+
+                S101ChartObject? incheonBuoy = incheonScene.Buoys.FirstOrDefault();
+                if (incheonBuoy is not null)
+                {
+                    GeoPoint ibp = incheonBuoy.Parts[0].Coordinates[0];
+                    window.Globe.FocusOn(ibp.LongitudeDegrees, ibp.LatitudeDegrees, 1.045, 45.0);
+                    if (window.Globe.TryProjectGeoToViewportDip(ibp.LongitudeDegrees, ibp.LatitudeDegrees, EncLayerBuilder.BuoyPickRadius, vw, vh, out Point incheonDip))
+                    {
+                        await window.InspectAtViewportDipAsync(incheonDip, vw, vh);
+                        if (window.SelectedBuoy?.ChartObject.DatasetId != incheonBuoy.DatasetId ||
+                            window.SelectedBuoy?.ChartObject.SourceFeatureId != incheonBuoy.SourceFeatureId)
+                            throw new InvalidOperationException($"인천 부표 선택 불일치: {window.CurrentInspectionStatus}");
+                        log.Add($"IncheonTilt45Inspect: {window.CurrentInspectionStatus}");
+                    }
+                }
+                var bmpIncheonTilt = window.RenderViewportBitmap((int)vw, (int)vh);
+
+                // 4. 부산 복귀 및 빠른 A->B->A 전환 확인
+                window.Globe.FocusOn(settings.Viewer.Longitude, settings.Viewer.Latitude, settings.Viewer.Distance, 0.0);
+                if (!await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, overrideSettings: settings.S101))
+                    throw new InvalidOperationException($"부산 복귀 실패: {window.CurrentSdkStatus}");
+                string returnedCells = string.Join(",", window.CurrentScene!.Cells.Select(c => c.DatasetId));
+                if (returnedCells != busanCells)
+                    throw new InvalidOperationException($"부산 복귀 셀 불일치: expected=[{busanCells}], got=[{returnedCells}]");
+                log.Add($"ReturnedToBusan: cells=[{returnedCells}]");
+
+                // 5. 무자료 해역 구분 확인
+                window.Globe.FocusOn(-40.0, 25.0, 1.12, 0.0);
+                await window.RefreshExchangeSceneForCurrentViewAsync(vw, vh, forceReload: true, overrideSettings: settings.S101);
+                if (window.CurrentScene is not null || !window.CurrentSdkStatus.Contains("S-101 셀 없음", StringComparison.Ordinal))
+                    throw new InvalidOperationException($"무자료 해역 구분 실패: {window.CurrentSdkStatus}");
+                log.Add($"EmptySea: {window.CurrentSdkStatus}");
+
+                if (captureDir is not null)
+                {
+                    SavePng(bmpBusanFront, Path.Combine(captureDir, "stage4-busan-front.png"));
+                    SavePng(bmpBusanTilt, Path.Combine(captureDir, "stage4-busan-tilt45-buoy.png"));
+                    SavePng(bmpIncheonTilt, Path.Combine(captureDir, "stage4-incheon-tilt45-buoy.png"));
+                    File.WriteAllLines(Path.Combine(captureDir, "stage4-smoke-report.txt"), log);
+                }
+            }
+            finally
+            {
+                window.Close();
+            }
+
+            Shutdown(0);
+        }
+        catch (Exception error)
+        {
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "S100Viewer-Global-smoke-stage4-error.txt"), error.ToString());
             Shutdown(1);
         }
     }

@@ -50,6 +50,57 @@ public sealed record S101CellSummary(
     string DatasetId,
     uint MinimumDisplayScale);
 
+public sealed record S101SceneDiagnostics(
+    int CandidateCount,
+    bool CellLimitApplied,
+    int ExcludedBaseCells,
+    int WithheldUpdateChains,
+    int SkippedCells,
+    IReadOnlyList<string> SkippedReasons)
+{
+    public static S101SceneDiagnostics Parse(string? sceneInfoJson)
+    {
+        if (string.IsNullOrWhiteSpace(sceneInfoJson))
+            return new S101SceneDiagnostics(0, false, 0, 0, 0, Array.Empty<string>());
+
+        using JsonDocument doc = JsonDocument.Parse(sceneInfoJson);
+        JsonElement root = doc.RootElement;
+
+        int candidateCount = root.TryGetProperty("candidate_count", out JsonElement cc) && cc.ValueKind == JsonValueKind.Number
+            ? cc.GetInt32()
+            : 0;
+        bool limitApplied = root.TryGetProperty("cell_limit_applied", out JsonElement la) && la.ValueKind == JsonValueKind.True;
+        int excludedBase = ReadCountOrArrayLength(root, "excluded_base_cells");
+        int withheldUpdates = ReadCountOrArrayLength(root, "withheld_update_chains");
+        int skippedCells = ReadCountOrArrayLength(root, "skipped_cells");
+
+        var reasons = new List<string>();
+        if (root.TryGetProperty("skipped_reasons", out JsonElement sr) && sr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in sr.EnumerateArray())
+            {
+                string? text = item.ValueKind == JsonValueKind.String ? item.GetString() : item.ToString();
+                if (!string.IsNullOrWhiteSpace(text))
+                    reasons.Add(text);
+            }
+        }
+
+        return new S101SceneDiagnostics(candidateCount, limitApplied, excludedBase, withheldUpdates, skippedCells, reasons);
+    }
+
+    private static int ReadCountOrArrayLength(JsonElement root, string propertyName)
+    {
+        if (!root.TryGetProperty(propertyName, out JsonElement el))
+            return 0;
+        return el.ValueKind switch
+        {
+            JsonValueKind.Number => el.GetInt32(),
+            JsonValueKind.Array => el.GetArrayLength(),
+            _ => 0,
+        };
+    }
+}
+
 public sealed record S101ChartScene(
     string Schema,
     string Coverage,

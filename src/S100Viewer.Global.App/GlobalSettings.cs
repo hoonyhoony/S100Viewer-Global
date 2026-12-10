@@ -13,6 +13,7 @@ internal sealed record S101Settings(
     string? Permit = null,
     string? PermitSignature = null,
     string? TrustRoot = null,
+    string? OemModule = null,
     bool Protected = false);
 
 internal sealed record GlobeViewSettings(double Longitude = 126.0, double Latitude = 35.0, double Distance = 3.6)
@@ -105,7 +106,7 @@ internal sealed record GlobalSettings(S101Settings S101, GlobeViewSettings Viewe
                 LocalPath("S101_feature_catalogue"), LocalPath("S101_portrayal_catalogue"),
                 LocalPath("S101_chart"), LocalPath("S101_data_root"), LocalPath("S101_update_data_root"),
                 LocalPath("S101_permit"), LocalPath("S101_permit_signature"), LocalPath("part15_trust_root"),
-                protectedData),
+                LocalPath("S101_oem_module"), protectedData),
             new GlobeViewSettings(
                 Number("view_center_longitude", Defaults.Viewer.Longitude, -180, 180),
                 Number("view_center_latitude", Defaults.Viewer.Latitude,

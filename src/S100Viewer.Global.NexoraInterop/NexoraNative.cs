@@ -123,9 +123,21 @@ internal unsafe struct NxS101CellInfo
     public fixed byte RelativePath[260];
 }
 
+[StructLayout(LayoutKind.Sequential, Pack = 8)]
+internal struct NxPart15OemOperations
+{
+    public uint StructSize;
+    public uint Version;
+    public IntPtr UserData;
+    public IntPtr IssueUserPermit;
+    public IntPtr UnwrapDatasetKey;
+}
+
 internal static class NexoraNative
 {
     internal const uint SupportedAbiVersion = 1;
+    internal const uint ProtectedOpenRequireTrustedSignature = 1;
+    internal const uint Part15OemOperationsVersion = 1;
 
     internal static void VerifyAbiLayout()
     {
@@ -141,6 +153,8 @@ internal static class NexoraNative
             throw new InvalidOperationException("NxSceneReport ABI 크기가 일치하지 않습니다.");
         if (Marshal.SizeOf<NxS101CellInfo>() != 416)
             throw new InvalidOperationException("NxS101CellInfo ABI 크기가 일치하지 않습니다.");
+        if (Marshal.SizeOf<NxPart15OemOperations>() != 32)
+            throw new InvalidOperationException("NxPart15OemOperations ABI 크기가 일치하지 않습니다.");
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -208,4 +222,18 @@ internal static class NexoraNative
         byte[]? outputUtf8,
         uint capacity,
         out uint requiredBytes);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxSetPart15TrustRootPath(
+        IntPtr context,
+        IntPtr certificatePathUtf8);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxSetPart15OemOperations(
+        IntPtr context,
+        in NxPart15OemOperations operations);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int NxPart15GetOemOperations(
+        ref NxPart15OemOperations output);
 }
