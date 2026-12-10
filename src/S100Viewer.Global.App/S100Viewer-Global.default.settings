@@ -1,0 +1,19 @@
+# 실행 파일 옆 S100Viewer-Global.settings를 편집합니다.
+# 경로는 settings 파일 위치 기준의 상대 경로 또는 로컬 절대 경로입니다.
+
+[S101]
+S101_feature_catalogue=
+S101_portrayal_catalogue=
+S101_chart=
+S101_data_root=
+S101_update_data_root=
+S101_permit=
+S101_permit_signature=
+part15_trust_root=
+S101_protected=false
+
+[Viewer]
+view_center_longitude=126.0
+view_center_latitude=35.0
+# 지구 중심부터 카메라까지의 거리. 현재 단위 구의 반지름을 1로 사용합니다.
+globe_camera_distance=3.6

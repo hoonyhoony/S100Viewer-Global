@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../S100Viewer.Global.NexoraInterop/S100Viewer.Global.NexoraInterop.csproj" />
+    <Resource Include="Assets/world.200408.3x21600x10800.jpg" />
+    <Resource Include="Assets/world.200407.3x5400x2700.jpg" />
+    <None Update="S100Viewer-Global.default.settings" CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <PropertyGroup>
+    <NexoraRuntimeDirectory>$(MSBuildThisFileDirectory)../../runtime/nexora/win-x64</NexoraRuntimeDirectory>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('$(NexoraRuntimeDirectory)/NEXORA.dll')">
+    <None Include="$(NexoraRuntimeDirectory)/NEXORA.dll;$(NexoraRuntimeDirectory)/lua51.dll;$(NexoraRuntimeDirectory)/zlib1.dll"
+          Link="runtime/nexora/win-x64/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(NexoraRuntimeDirectory)/manifest.json" Condition="Exists('$(NexoraRuntimeDirectory)/manifest.json')"
+          Link="runtime/nexora/win-x64/manifest.json"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
