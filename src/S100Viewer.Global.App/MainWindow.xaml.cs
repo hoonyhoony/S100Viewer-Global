@@ -931,7 +931,7 @@ public partial class MainWindow : Window
             if (!renderPortrayalPatch)
                 return true;
 
-            var (expectedW, expectedH, _, _) = ComputePatchRenderSpec(viewportWidth, viewportHeight, includeTargetScale: false);
+            var (expectedW, expectedH, _, _) = ComputePatchRenderSpec(viewportWidth, viewportHeight, includeTargetScale: false, visible: visible);
             bool resolutionMatches = Math.Abs(_lastRenderedPatchSize.Width - expectedW) <= 16 &&
                                      Math.Abs(_lastRenderedPatchSize.Height - expectedH) <= 16;
             if (_lastRenderedEffectiveBounds is { } eff &&
@@ -978,9 +978,11 @@ public partial class MainWindow : Window
     private (int RenderWidth, int RenderHeight, GeoPoint? CenterGeo, double? TargetDisplayScale) ComputePatchRenderSpec(
         double viewportWidth,
         double viewportHeight,
-        bool includeTargetScale)
+        bool includeTargetScale,
+        VisibleSurfaceBounds? visible = null)
     {
         const int MaxRenderDimension = 3072;
+        const double PixelSizeMeters = 0.0002645833333333333;
         double w = viewportWidth > 1 ? viewportWidth : 1200;
         double h = viewportHeight > 1 ? viewportHeight : 760;
         var (dpiX, dpiY) = GetCurrentDpiScale();
@@ -994,14 +996,39 @@ public partial class MainWindow : Window
 
         GeoPoint? centerGeo = null;
         double? targetScale = null;
-        if (includeTargetScale && _globe.TiltDegrees < 15.0)
+        if (includeTargetScale)
         {
-            var (_, scaleX, _, _) = _globe.ComputeCenterHorizontalAndVerticalScale(viewportWidth, viewportHeight);
-            if (scaleX > 0)
+            var (mppX, scaleX, _, _) = _globe.ComputeCenterHorizontalAndVerticalScale(viewportWidth, viewportHeight);
+            if (_globe.TiltDegrees < 5.0)
             {
-                double texelsPerDip = rw / (w * 1.24);
-                centerGeo = new GeoPoint(_globe.Longitude, _globe.Latitude);
-                targetScale = scaleX / Math.Max(0.1, texelsPerDip);
+                if (scaleX > 0)
+                {
+                    double texelsPerDip = rw / (w * 1.24);
+                    centerGeo = new GeoPoint(_globe.Longitude, _globe.Latitude);
+                    targetScale = scaleX / Math.Max(0.1, texelsPerDip);
+                }
+            }
+            else if (visible is { } vis && mppX > 0 && scaleX > 0)
+            {
+                // 기울기 적용 시 사다리꼴 상단 지평선 영역까지 포함하되 중심 축척이 급격히 축소(1:2,000,000+)되지 않도록
+                // 패치 중심을 가시 영역 중앙으로 두고 MaxRenderDimension(3072px)까지 해상도를 확장해 축척을 유지한다.
+                VisibleSurfaceBounds renderTarget = vis.Expand(0.12);
+                double midLon = 0.5 * (renderTarget.WestLongitudeDegrees + renderTarget.EastLongitudeDegrees);
+                double midLat = 0.5 * (renderTarget.SouthLatitudeDegrees + renderTarget.NorthLatitudeDegrees);
+                double cosLat = Math.Max(0.15, Math.Cos(midLat * Math.PI / 180.0));
+                double spanLonMeters = Math.Max(1.0, (renderTarget.EastLongitudeDegrees - renderTarget.WestLongitudeDegrees) * 111_320.0 * cosLat);
+                double spanLatMeters = Math.Max(1.0, (renderTarget.NorthLatitudeDegrees - renderTarget.SouthLatitudeDegrees) * 110_574.0);
+
+                double texelMeters = Math.Max(0.01, mppX / dpiX);
+                double tiltedDesiredW = Math.Max(desiredW, spanLonMeters / texelMeters);
+                double tiltedDesiredH = Math.Max(desiredH, spanLatMeters / texelMeters);
+                double fitTilt = Math.Min(1.0, Math.Min((double)MaxRenderDimension / tiltedDesiredW, (double)MaxRenderDimension / tiltedDesiredH));
+                rw = Math.Clamp((int)Math.Round(tiltedDesiredW * fitTilt), 256, MaxRenderDimension);
+                rh = Math.Clamp((int)Math.Round(tiltedDesiredH * fitTilt), 256, MaxRenderDimension);
+
+                double requiredScale = Math.Max(spanLonMeters / rw, spanLatMeters / rh) / PixelSizeMeters;
+                centerGeo = new GeoPoint(midLon, midLat);
+                targetScale = Math.Max(scaleX / dpiX, requiredScale);
             }
         }
         return (rw, rh, centerGeo, targetScale);
@@ -1029,7 +1056,7 @@ public partial class MainWindow : Window
                 renderTarget.EastLongitudeDegrees,
                 renderTarget.NorthLatitudeDegrees);
             var (renderW, renderH, centerGeo, targetScale) = ComputePatchRenderSpec(
-                viewportWidth, viewportHeight, includeTargetScale: true);
+                viewportWidth, viewportHeight, includeTargetScale: true, visible: visible);
 
             RenderPatchData patch = await _nexoraSession.RenderChartPatchAsync(
                 renderBounds, renderW, renderH, ct, centerGeo, targetScale);
@@ -1177,9 +1204,9 @@ public partial class MainWindow : Window
                 $"{visible.SouthLatitudeDegrees:F2}°~{visible.NorthLatitudeDegrees:F2}° · ~{visible.TargetGroundMetersPerPixel:F0}m/px)...");
 
             var (renderW, renderH, targetCenterGeo, targetDisplayScale) = ComputePatchRenderSpec(
-                viewportWidth, viewportHeight, includeTargetScale: renderPortrayalPatch);
+                viewportWidth, viewportHeight, includeTargetScale: renderPortrayalPatch, visible: visible);
 
-            uint maxCells = (isWideOverviewScale || isHarborDetailScale) ? 12u : DefaultExchangeMaxCells;
+            uint maxCells = (isWideOverviewScale || isHarborDetailScale || _globe.TiltDegrees >= 15.0) ? 12u : DefaultExchangeMaxCells;
             var cachedKeys = _verifiedCoverageCache
                 .Where(kv => BoundsContains(kv.Value.QueriedBounds, visible))
                 .Select(kv => kv.Key)
